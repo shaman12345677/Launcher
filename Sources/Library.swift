@@ -34,6 +34,11 @@ final class Library {
             guard case .release(let remote) = lookup, remote.assetURL != nil else { return false }
             return installed == nil || updateAvailable
         }
+
+        var remoteVersion: String? {
+            if case .release(let remote) = lookup { return remote.tag }
+            return nil
+        }
     }
 
     enum LayoutMode: String {
@@ -63,10 +68,15 @@ final class Library {
     var detailID: String?
     var confirmRemoveID: String?
     var showSettings = false
+    var showNotices = false
     var lastChecked: Date?
     var hiddenIDs: Set<String> = []
     var pinnedIDs: Set<String> = []
+    var checkOnLaunch = true
+    var appearance = "system"
+    var systemIsDark = Library.systemIsDarkNow()
     private var opens: [String: Int] = [:]
+    private var appearanceObserver: NSObjectProtocol?
 
     init() {
         let defaults = UserDefaults.standard
@@ -81,6 +91,53 @@ final class Library {
         if let raw = defaults.string(forKey: "launcher.layout"), let mode = LayoutMode(rawValue: raw) {
             layout = mode
         }
+        if defaults.object(forKey: "launcher.checkOnLaunch") != nil {
+            checkOnLaunch = defaults.bool(forKey: "launcher.checkOnLaunch")
+        }
+        if let raw = defaults.string(forKey: "launcher.appearance"),
+           ["system", "dark", "light"].contains(raw) {
+            appearance = raw
+        }
+        appearanceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshSystemAppearance()
+            }
+        }
+        applyAppearance()
+    }
+
+    var followsDark: Bool {
+        switch appearance {
+        case "light": false
+        case "dark": true
+        default: systemIsDark
+        }
+    }
+
+    func refreshSystemAppearance() {
+        systemIsDark = Self.systemIsDarkNow()
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        let name: NSAppearance.Name = switch appearance {
+        case "light": .aqua
+        case "dark": .darkAqua
+        default: systemIsDark ? .darkAqua : .aqua
+        }
+        NSApp.appearance = NSAppearance(named: name)
+    }
+
+    static func systemIsDarkNow() -> Bool {
+        if UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" {
+            return true
+        }
+        let global = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
+        return (global?["AppleInterfaceStyle"] as? String) == "Dark"
     }
 
     var updateCount: Int { rows.filter(\.updateAvailable).count }
@@ -139,7 +196,27 @@ final class Library {
         UserDefaults.standard.set(mode.rawValue, forKey: "launcher.layout")
     }
 
-    var hiddenRows: [Row] { rows.filter { hiddenIDs.contains($0.id) } }
+    func setCheckOnLaunch(_ value: Bool) {
+        checkOnLaunch = value
+        UserDefaults.standard.set(value, forKey: "launcher.checkOnLaunch")
+    }
+
+    func setAppearance(_ value: String) {
+        guard ["system", "dark", "light"].contains(value) else { return }
+        appearance = value
+        UserDefaults.standard.set(value, forKey: "launcher.appearance")
+        applyAppearance()
+    }
+
+    var hiddenRows: [Row] {
+        rows.filter { hiddenIDs.contains($0.id) }
+            .sorted { $0.app.name.localizedCaseInsensitiveCompare($1.app.name) == .orderedAscending }
+    }
+
+    var pinnedRows: [Row] {
+        rows.filter { pinnedIDs.contains($0.id) }
+            .sorted { $0.app.name.localizedCaseInsensitiveCompare($1.app.name) == .orderedAscending }
+    }
 
     func reloadInstalled() {
         let found = Self.scanApplications()

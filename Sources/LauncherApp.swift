@@ -2,13 +2,33 @@ import AppKit
 import SwiftUI
 
 enum Theme {
-    static let bg = Color(red: 0.07, green: 0.07, blue: 0.075)
-    static let card = Color(red: 0.09, green: 0.09, blue: 0.095)
-    static let line = Color.white.opacity(0.14)
-    static let muted = Color.white.opacity(0.62)
-    static let faint = Color.white.opacity(0.42)
-    static let pink = Color(red: 1.0, green: 0.32, blue: 0.48)
     static let label = Font.system(size: 11, weight: .medium, design: .monospaced)
+    static let pink = Color(red: 1.0, green: 0.32, blue: 0.48)
+
+    static let bg = adaptive(
+        NSColor(srgbRed: 0.07, green: 0.07, blue: 0.075, alpha: 1),
+        NSColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1)
+    )
+    static let card = adaptive(
+        NSColor(srgbRed: 0.09, green: 0.09, blue: 0.095, alpha: 1),
+        NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+    )
+    static let field = adaptive(
+        NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1),
+        NSColor(srgbRed: 0.93, green: 0.93, blue: 0.94, alpha: 1)
+    )
+    static let text = adaptive(.white, .black)
+    static let ink = adaptive(.white, NSColor(srgbRed: 0.1, green: 0.1, blue: 0.11, alpha: 1))
+    static let paper = adaptive(.black, .white)
+    static let line = adaptive(NSColor.white.withAlphaComponent(0.14), NSColor.black.withAlphaComponent(0.12))
+    static let muted = adaptive(NSColor.white.withAlphaComponent(0.62), NSColor.black.withAlphaComponent(0.62))
+    static let faint = adaptive(NSColor.white.withAlphaComponent(0.42), NSColor.black.withAlphaComponent(0.45))
+
+    private static func adaptive(_ dark: NSColor, _ light: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua ? light : dark
+        }))
+    }
 }
 
 @main
@@ -19,7 +39,7 @@ struct LauncherApp: App {
         WindowGroup("Seznam Aplikací") {
             ContentView(library: library)
                 .frame(minWidth: 980, minHeight: 640)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(library.followsDark ? .dark : .light)
                 .background(Theme.bg)
                 .containerBackground(Theme.bg, for: .window)
                 .task {
@@ -57,12 +77,19 @@ struct ContentView: View {
             if library.detailID != nil {
                 DetailOverlay(library: library)
             }
+            if library.showNotices {
+                NoticesOverlay(library: library)
+            }
             if library.showSettings {
                 SettingsOverlay(library: library)
             }
         }
+        .id(library.followsDark)
+        .preferredColorScheme(library.followsDark ? .dark : .light)
+        .onAppear { library.applyAppearance() }
         .task {
             library.reloadInstalled()
+            guard library.checkOnLaunch else { return }
             await library.checkUpdates()
             await library.checkCursor()
         }
@@ -75,7 +102,8 @@ struct ContentView: View {
                 .tracking(1.4)
             Spacer()
             Button {
-                library.showSettings = true
+                library.showSettings = false
+                library.showNotices = true
             } label: {
                 Image(systemName: library.updateCount > 0 ? "bell.badge" : "bell")
                     .font(.system(size: 15))
@@ -85,6 +113,7 @@ struct ContentView: View {
             .help(library.updateCount > 0 ? "\(library.updateCount) aktualizací" : "Oznámení")
             cursorControl
             Button {
+                library.showNotices = false
                 library.showSettings = true
             } label: {
                 Image(systemName: "gearshape")
@@ -92,12 +121,13 @@ struct ContentView: View {
                     .frame(width: 36, height: 32)
             }
             .buttonStyle(PressButtonStyle())
+            .help("Nastavení")
         }
         .padding(.leading, 78)
         .padding(.trailing, 8)
         .padding(.top, 8)
         .padding(.bottom, 6)
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.text)
     }
 
     @ViewBuilder
@@ -136,7 +166,10 @@ struct ContentView: View {
         HStack(spacing: 8) {
             tab("APLIKACE", selected: true) {}
             if !library.hiddenRows.isEmpty {
-                tab("SKRYTÉ", selected: false) { library.showSettings = true }
+                tab("SKRYTÉ", selected: false) {
+                    library.showNotices = false
+                    library.showSettings = true
+                }
             }
             iconButton("arrow.clockwise") {
                 Task {
@@ -186,13 +219,13 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .frame(width: 220, height: 34)
-            .background(Color.black)
+            .background(Theme.field)
             .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
             viewSwitch
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.text)
     }
 
     private var viewSwitch: some View {
@@ -211,8 +244,8 @@ struct ContentView: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
                 .frame(width: 36, height: 34)
-                .background(on ? Color.white : Color.clear)
-                .foregroundStyle(on ? Color.black : Color.white)
+                .background(on ? Theme.ink : Color.clear)
+                .foregroundStyle(on ? Theme.paper : Theme.text)
         }
         .buttonStyle(PressButtonStyle())
     }
@@ -224,9 +257,9 @@ struct ContentView: View {
                 .tracking(1.1)
                 .padding(.horizontal, 14)
                 .frame(height: 34)
-                .background(selected ? Color.white : Color.clear)
-                .foregroundStyle(selected ? Color.black : Color.white)
-                .overlay(Rectangle().stroke(selected ? Color.white : Theme.line, lineWidth: 1))
+                .background(selected ? Theme.ink : Color.clear)
+                .foregroundStyle(selected ? Theme.paper : Theme.text)
+                .overlay(Rectangle().stroke(selected ? Theme.ink : Theme.line, lineWidth: 1))
         }
         .buttonStyle(PressButtonStyle())
     }
@@ -384,7 +417,7 @@ struct AppCard: View {
                 }
                 Text(row.app.summary)
                     .font(.system(size: 13))
-                    .foregroundStyle(Color.white.opacity(0.78))
+                    .foregroundStyle(Theme.text.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
                 if let date = row.published {
                     Text("Naposledy aktualizováno: \(Stamp.day.string(from: date))")
@@ -400,7 +433,7 @@ struct AppCard: View {
                 if let progress = row.progress {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.white.opacity(0.12))
+                            Rectangle().fill(Theme.text.opacity(0.12))
                             Rectangle().fill(Theme.pink).frame(width: max(0, geo.size.width * progress))
                         }
                     }
@@ -467,7 +500,7 @@ struct AppCard: View {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 13, weight: .bold))
                             .frame(width: 36, height: 36)
-                            .overlay(Rectangle().stroke(Color.white.opacity(0.75), lineWidth: 1))
+                            .overlay(Rectangle().stroke(Theme.text.opacity(0.75), lineWidth: 1))
                             .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
@@ -480,7 +513,7 @@ struct AppCard: View {
         .frame(maxWidth: .infinity, minHeight: 280, alignment: .topLeading)
         .background(Theme.card)
         .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.text)
     }
 
     private var versionLabel: String {
@@ -504,7 +537,7 @@ struct AppCard: View {
             .tracking(0.6)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(Color.black)
+            .background(Theme.field)
             .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
     }
 
@@ -557,7 +590,7 @@ struct AppCard: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
                 .frame(width: 36, height: 36)
-                .overlay(Rectangle().stroke(Color.white.opacity(0.75), lineWidth: 1))
+                .overlay(Rectangle().stroke(Theme.text.opacity(0.75), lineWidth: 1))
         }
         .buttonStyle(PressButtonStyle())
     }
@@ -613,7 +646,7 @@ struct TableLine: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.text)
     }
 
     private var icon: some View {
@@ -700,7 +733,7 @@ struct DetailOverlay: View {
                     screenshot(row)
                     Text(row.app.story)
                         .font(.system(size: 14))
-                        .foregroundStyle(Color.white.opacity(0.86))
+                        .foregroundStyle(Theme.text.opacity(0.86))
                         .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: 6) {
@@ -773,7 +806,7 @@ struct DetailOverlay: View {
         .frame(width: 760)
         .background(Theme.card)
         .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.text)
     }
 
     @ViewBuilder
@@ -789,7 +822,7 @@ struct DetailOverlay: View {
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: 340)
                     .frame(maxWidth: .infinity)
-                    .background(Color.black)
+                    .background(Theme.field)
                     .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
                 if names.count > 1 {
                     HStack(spacing: 6) {
@@ -846,6 +879,73 @@ struct DetailOverlay: View {
     }
 }
 
+struct NoticesOverlay: View {
+    @Bindable var library: Library
+
+    private var notices: [Library.Row] {
+        library.rows.filter(\.updateAvailable)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.62).ignoresSafeArea()
+                .onTapGesture { library.showNotices = false }
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("Oznámení").font(.system(size: 26, weight: .bold))
+                    Spacer()
+                    Button { library.showNotices = false } label: {
+                        Image(systemName: "xmark").frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(PressButtonStyle())
+                }
+                if notices.isEmpty {
+                    Text(library.checking ? "Kontroluji aktualizace…" : "Žádné nové aktualizace.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(notices) { row in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.app.name).font(.system(size: 15, weight: .semibold))
+                                Text("\(row.versionText) → \(row.remoteVersion ?? "")")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.muted)
+                                if let message = row.message {
+                                    Text(message)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.faint)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button(row.busy ? "STAHUJI…" : "AKTUALIZOVAT") {
+                                Task { await library.install(row) }
+                            }
+                            .buttonStyle(CompactOutlineStyle())
+                            .disabled(row.busy || library.installingAll)
+                        }
+                    }
+                    Button(library.installingAll ? "AKTUALIZUJI…" : "AKTUALIZOVAT VŠE") {
+                        Task { await library.installUpdates() }
+                    }
+                    .buttonStyle(FillButtonStyle())
+                    .disabled(library.installingAll)
+                }
+                Button(library.checking ? "KONTROLUJI…" : "ZKONTROLOVAT TEĎ") {
+                    Task { await library.checkUpdates() }
+                }
+                .buttonStyle(OutlineButtonStyle())
+                .disabled(library.checking)
+            }
+            .padding(24)
+            .frame(width: 520)
+            .background(Theme.card)
+            .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+            .foregroundStyle(Theme.text)
+        }
+    }
+}
+
 struct SettingsOverlay: View {
     @Bindable var library: Library
 
@@ -862,46 +962,118 @@ struct SettingsOverlay: View {
                     }
                     .buttonStyle(PressButtonStyle())
                 }
-                group("Aktualizace") {
-                    Text("Veřejné releasy se čtou z GitHubu. Soukromá repa (Monitor, QR) launcher bez přihlášení nevidí.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.muted)
-                    Button(library.checking ? "KONTROLUJI…" : "ZKONTROLOVAT TEĎ") {
-                        Task { await library.checkUpdates() }
-                    }
-                    .buttonStyle(OutlineButtonStyle())
-                    .disabled(library.checking)
-                }
-                if !library.hiddenRows.isEmpty {
-                    group("Skryté aplikace") {
-                        ForEach(library.hiddenRows) { row in
-                            HStack {
-                                Text(row.app.name)
-                                Spacer()
-                                Button("Zobrazit") { library.unhide(row.id) }
-                                    .buttonStyle(CompactOutlineStyle())
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        group("Vzhled") {
+                            HStack(spacing: 8) {
+                                choice("TMAVÝ", on: library.appearance == "dark") {
+                                    library.setAppearance("dark")
+                                }
+                                choice("SVĚTLÝ", on: library.appearance == "light") {
+                                    library.setAppearance("light")
+                                }
+                                choice("SYSTÉM", on: library.appearance == "system") {
+                                    library.setAppearance("system")
+                                }
                             }
+                        }
+                        group("Zobrazení") {
+                            HStack(spacing: 8) {
+                                choice("MŘÍŽKA", on: library.layout == .grid) {
+                                    library.setLayout(.grid)
+                                }
+                                choice("SEZNAM", on: library.layout == .table) {
+                                    library.setLayout(.table)
+                                }
+                            }
+                            ForEach(Library.SortMode.allCases, id: \.self) { mode in
+                                choice(mode.title, on: library.sort == mode) {
+                                    library.setSort(mode)
+                                }
+                            }
+                        }
+                        group("Aktualizace") {
+                            Toggle("Kontrolovat při spuštění", isOn: Binding(
+                                get: { library.checkOnLaunch },
+                                set: { library.setCheckOnLaunch($0) }
+                            ))
+                            .toggleStyle(.switch)
+                            .tint(Theme.pink)
+                            Text("Při startu se podívají verze aplikací a Cursoru. Aktualizace samotného launcheru se vypnout nedá.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.muted)
+                            Button("ZKONTROLOVAT AKTUALIZACI LAUNCHERU") {
+                                SelfUpdate.check(interactive: true)
+                            }
+                            .buttonStyle(OutlineButtonStyle())
+                        }
+                        group("Připnuté") {
+                            if library.pinnedRows.isEmpty {
+                                Text("Žádné připnuté aplikace.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.muted)
+                            } else {
+                                ForEach(library.pinnedRows) { row in
+                                    HStack {
+                                        Text(row.app.name)
+                                        Spacer()
+                                        Button("Odepnout") { library.togglePin(row.id) }
+                                            .buttonStyle(CompactOutlineStyle())
+                                    }
+                                }
+                            }
+                        }
+                        group("Skryté aplikace") {
+                            if library.hiddenRows.isEmpty {
+                                Text("Žádné skryté aplikace.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.muted)
+                            } else {
+                                ForEach(library.hiddenRows) { row in
+                                    HStack {
+                                        Text(row.app.name)
+                                        Spacer()
+                                        Button("Zobrazit") { library.unhide(row.id) }
+                                            .buttonStyle(CompactOutlineStyle())
+                                    }
+                                }
+                            }
+                        }
+                        group("O aplikaci") {
+                            Text("Seznam Aplikací \(SelfUpdate.currentVersion())")
+                                .font(.system(size: 13))
+                            Text("© 2026 Samek Tomáš")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.muted)
+                            Text("Jedno místo pro instalaci, aktualizaci a spuštění.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.muted)
                         }
                     }
                 }
-                group("O aplikaci") {
-                    Text("Seznam Aplikací \(SelfUpdate.currentVersion())")
-                        .font(.system(size: 13))
-                    Text("Jedno místo pro instalaci, aktualizaci a spuštění.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.muted)
-                    Button("ZKONTROLOVAT AKTUALIZACI LAUNCHERU") {
-                        SelfUpdate.check(interactive: true)
-                    }
-                    .buttonStyle(OutlineButtonStyle())
-                }
+                .frame(maxHeight: 520)
             }
             .padding(24)
             .frame(width: 520)
             .background(Theme.card)
             .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
-            .foregroundStyle(.white)
+            .foregroundStyle(Theme.text)
         }
+    }
+
+    private func choice(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .bold))
+                .tracking(0.6)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .background(on ? Theme.ink : Color.clear)
+                .foregroundStyle(on ? Theme.paper : Theme.text)
+                .overlay(Rectangle().stroke(on ? Theme.ink : Theme.line, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressButtonStyle())
     }
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -945,7 +1117,7 @@ enum Shots {
 struct PressButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(configuration.isPressed ? Color.white.opacity(0.28) : Color.clear)
+            .background(configuration.isPressed ? Theme.text.opacity(0.16) : Color.clear)
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
@@ -959,7 +1131,7 @@ struct DangerButtonStyle: ButtonStyle {
             .tracking(1.1)
             .frame(maxWidth: .infinity)
             .frame(height: 38)
-            .background(configuration.isPressed ? Color.white : Theme.pink)
+            .background(configuration.isPressed ? Theme.paper : Theme.pink)
             .foregroundStyle(configuration.isPressed ? Theme.pink : Color.white)
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
@@ -974,9 +1146,9 @@ struct OutlineButtonStyle: ButtonStyle {
             .tracking(1.2)
             .frame(maxWidth: .infinity)
             .frame(height: 38)
-            .background(configuration.isPressed ? Color.white : Color.clear)
-            .overlay(Rectangle().stroke(Color.white.opacity(0.85), lineWidth: 1))
-            .foregroundStyle(configuration.isPressed ? Color.black : Color.white)
+            .background(configuration.isPressed ? Theme.ink : Color.clear)
+            .overlay(Rectangle().stroke(Theme.text.opacity(0.85), lineWidth: 1))
+            .foregroundStyle(configuration.isPressed ? Theme.paper : Theme.text)
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
@@ -991,8 +1163,8 @@ struct FillButtonStyle: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, 12)
             .frame(height: 38)
-            .background(configuration.isPressed ? Theme.pink : Color.white)
-            .foregroundStyle(configuration.isPressed ? Color.white : Color.black)
+            .background(configuration.isPressed ? Theme.pink : Theme.ink)
+            .foregroundStyle(configuration.isPressed ? Color.white : Theme.paper)
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
@@ -1006,9 +1178,9 @@ struct CompactOutlineStyle: ButtonStyle {
             .tracking(0.8)
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(configuration.isPressed ? Color.white : Color.clear)
-            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 1))
-            .foregroundStyle(configuration.isPressed ? Color.black : Color.white)
+            .background(configuration.isPressed ? Theme.ink : Color.clear)
+            .overlay(Rectangle().stroke(Theme.text.opacity(0.8), lineWidth: 1))
+            .foregroundStyle(configuration.isPressed ? Theme.paper : Theme.text)
             .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
