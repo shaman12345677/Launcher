@@ -285,18 +285,21 @@ final class Library {
         do {
             try await Installer.install(asset: assetURL) { written, expected in
                 Task { @MainActor in
-                    guard let current = self.rows.firstIndex(where: { $0.id == rowID }) else { return }
+                    guard let current = self.rows.firstIndex(where: { $0.id == rowID }),
+                          self.rows[current].busy,
+                          self.rows[current].progress != nil
+                    else { return }
                     self.rows[current].message = Self.downloadStatus(written: written, expected: expected)
                     if expected > 0 {
                         self.rows[current].progress = min(1, Double(written) / Double(expected))
                     }
                 }
             }
+            reloadInstalled()
             if let current = rows.firstIndex(where: { $0.id == rowID }) {
                 rows[current].progress = nil
-                rows[current].message = "Nainstalováno"
+                rows[current].message = rows[current].updateAvailable ? "Nainstalováno, ale pořád je tu novější verze." : nil
             }
-            reloadInstalled()
         } catch {
             if let current = rows.firstIndex(where: { $0.id == rowID }) {
                 rows[current].message = error.localizedDescription
@@ -326,17 +329,25 @@ final class Library {
         )) ?? []
         var found: [String: InstalledApp] = [:]
         for url in urls where url.pathExtension == "app" {
-            guard let bundle = Bundle(url: url),
-                  let bundleID = bundle.bundleIdentifier,
-                  CatalogApp.all.contains(where: { $0.id == bundleID })
+            guard let info = Self.readAppInfo(at: url),
+                  CatalogApp.all.contains(where: { $0.id == info.id })
             else { continue }
-            let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-                ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
-                ?? url.deletingPathExtension().lastPathComponent
-            found[bundleID] = InstalledApp(bundleID: bundleID, name: name, version: version, url: url)
+            found[info.id] = InstalledApp(bundleID: info.id, name: info.name, version: info.version, url: url)
         }
         return found
+    }
+
+    private static func readAppInfo(at app: URL) -> (id: String, name: String, version: String)? {
+        let plistURL = app.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let bundleID = dict["CFBundleIdentifier"] as? String
+        else { return nil }
+        let version = dict["CFBundleShortVersionString"] as? String ?? "?"
+        let name = (dict["CFBundleDisplayName"] as? String)
+            ?? (dict["CFBundleName"] as? String)
+            ?? app.deletingPathExtension().lastPathComponent
+        return (bundleID, name, version)
     }
 }
 
@@ -452,6 +463,13 @@ enum Installer {
 
         let destination = URL(fileURLWithPath: "/Applications", isDirectory: true)
             .appendingPathComponent(appURL.lastPathComponent)
+        if let running = NSWorkspace.shared.runningApplications.first(where: {
+            $0.bundleURL?.resolvingSymlinksInPath().path == destination.resolvingSymlinksInPath().path
+        }) {
+            if !running.terminate() { running.forceTerminate() }
+            try? await Task.sleep(for: .milliseconds(700))
+            if !running.isTerminated { running.forceTerminate() }
+        }
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
