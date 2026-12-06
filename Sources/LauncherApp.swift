@@ -1,0 +1,953 @@
+import AppKit
+import SwiftUI
+
+enum Theme {
+    static let bg = Color(red: 0.07, green: 0.07, blue: 0.075)
+    static let card = Color(red: 0.09, green: 0.09, blue: 0.095)
+    static let line = Color.white.opacity(0.14)
+    static let muted = Color.white.opacity(0.62)
+    static let faint = Color.white.opacity(0.42)
+    static let pink = Color(red: 1.0, green: 0.32, blue: 0.48)
+    static let label = Font.system(size: 11, weight: .medium, design: .monospaced)
+}
+
+@main
+struct LauncherApp: App {
+    @State private var library = Library()
+
+    var body: some Scene {
+        WindowGroup("Seznam Aplikací") {
+            ContentView(library: library)
+                .frame(minWidth: 980, minHeight: 640)
+                .preferredColorScheme(.dark)
+                .background(Theme.bg)
+                .containerBackground(Theme.bg, for: .window)
+                .task {
+                    try? await Task.sleep(for: .seconds(4))
+                    SelfUpdate.check(interactive: false)
+                }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1180, height: 780)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Zkontrolovat aktualizace...") {
+                    SelfUpdate.check(interactive: true)
+                }
+                .keyboardShortcut("u", modifiers: .command)
+            }
+        }
+    }
+}
+
+struct ContentView: View {
+    @Bindable var library: Library
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                header
+                Rectangle().fill(Theme.line).frame(height: 1)
+                toolbar
+                Rectangle().fill(Theme.line).frame(height: 1)
+                board
+                footer
+            }
+            if library.detailID != nil {
+                DetailOverlay(library: library)
+            }
+            if library.showSettings {
+                SettingsOverlay(library: library)
+            }
+        }
+        .task {
+            library.reloadInstalled()
+            await library.checkUpdates()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 16) {
+            Text("SEZNAM APLIKACÍ")
+                .font(.system(size: 20, weight: .black))
+                .tracking(1.4)
+            Spacer()
+            Button {
+                library.showSettings = true
+            } label: {
+                Image(systemName: library.updateCount > 0 ? "bell.badge" : "bell")
+                    .font(.system(size: 15))
+                    .frame(width: 36, height: 32)
+            }
+            .buttonStyle(.plain)
+            .help(library.updateCount > 0 ? "\(library.updateCount) aktualizací" : "Oznámení")
+            Button {
+                library.showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 15))
+                    .frame(width: 36, height: 32)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 78)
+        .padding(.trailing, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .foregroundStyle(.white)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            tab("APLIKACE", selected: true) {}
+            if !library.hiddenRows.isEmpty {
+                tab("SKRYTÉ", selected: false) { library.showSettings = true }
+            }
+            iconButton("arrow.clockwise") {
+                Task { await library.checkUpdates() }
+            }
+            .disabled(library.checking)
+            .opacity(library.checking ? 0.4 : 1)
+            Spacer()
+            if library.updateCount > 0 {
+                Button("AKTUALIZOVAT VŠE (\(library.updateCount))") {
+                    Task { await library.installUpdates() }
+                }
+                .buttonStyle(FillButtonStyle())
+            }
+            Text("SEŘADIT")
+                .font(Theme.label)
+                .tracking(1.2)
+                .foregroundStyle(Theme.muted)
+            Menu {
+                ForEach(Library.SortMode.allCases, id: \.self) { mode in
+                    Button(mode.title) { library.setSort(mode) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(library.sort.title)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .font(.system(size: 13))
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(Theme.faint)
+                TextField("Hledat aplikace", text: $library.query)
+                    .textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .frame(width: 220, height: 34)
+            .background(Color.black)
+            .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+            viewSwitch
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .foregroundStyle(.white)
+    }
+
+    private var viewSwitch: some View {
+        HStack(spacing: 0) {
+            viewButton("square.grid.2x2", mode: .grid)
+            viewButton("list.bullet", mode: .table)
+        }
+        .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+    }
+
+    private func viewButton(_ symbol: String, mode: Library.LayoutMode) -> some View {
+        let on = library.layout == mode
+        return Button {
+            library.setLayout(mode)
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 36, height: 34)
+                .background(on ? Color.white : Color.clear)
+                .foregroundStyle(on ? Color.black : Color.white)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func tab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .bold))
+                .tracking(1.1)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(selected ? Color.white : Color.clear)
+                .foregroundStyle(selected ? Color.black : Color.white)
+                .overlay(Rectangle().stroke(selected ? Color.white : Theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func iconButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 36, height: 34)
+                .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var board: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                let shown = library.visible()
+                let direct = shown.filter { !$0.app.appStore }
+                let store = shown.filter(\.app.appStore)
+                if shown.isEmpty {
+                    Text("Nic neodpovídá hledání.")
+                        .foregroundStyle(Theme.muted)
+                        .padding(.top, 24)
+                } else if library.layout == .grid {
+                    if !direct.isEmpty { cardGrid(direct) }
+                    if !store.isEmpty {
+                        sectionTitle("App Store")
+                        cardGrid(store)
+                    }
+                } else {
+                    if !direct.isEmpty { table(direct) }
+                    if !store.isEmpty {
+                        sectionTitle("App Store")
+                        table(store)
+                    }
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(Theme.label)
+            .tracking(1.4)
+            .foregroundStyle(Theme.faint)
+            .padding(.top, 10)
+    }
+
+    private func cardGrid(_ rows: [Library.Row]) -> some View {
+        LazyVGrid(
+            columns: [GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0), GridItem(.flexible(), spacing: 0)],
+            spacing: 0
+        ) {
+            ForEach(rows) { row in
+                AppCard(row: row, library: library)
+            }
+        }
+    }
+
+    private func table(_ rows: [Library.Row]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(rows) { row in
+                TableLine(row: row, library: library)
+                Rectangle().fill(Theme.line).frame(height: 1)
+            }
+        }
+        .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+    }
+
+    private var footer: some View {
+        HStack {
+            Text(footerText)
+                .font(Theme.label)
+                .tracking(1.1)
+                .foregroundStyle(Theme.faint)
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(Theme.bg)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+
+    private var footerText: String {
+        guard let last = library.lastChecked else {
+            return library.checking ? "KONTROLUJI GITHUB…" : "ZDROJE: GITHUB"
+        }
+        let seconds = Int(Date().timeIntervalSince(last))
+        let when: String
+        if seconds < 45 {
+            when = "TEĎ"
+        } else if seconds < 3600 {
+            when = "PŘED \(max(seconds / 60, 1)) MIN"
+        } else if seconds < 86_400 {
+            when = "PŘED \(seconds / 3600) H"
+        } else {
+            when = "PŘED \(seconds / 86_400) DNY"
+        }
+        return "ZKONTROLOVÁNO \(when)  ·  ZDROJE: GITHUB"
+    }
+}
+
+struct AppCard: View {
+    let row: Library.Row
+    let library: Library
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(versionLabel)
+                    .font(Theme.label)
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+                if let url = row.app.storeURL {
+                    storeLink("APP STORE", url: url)
+                } else if row.app.appStore {
+                    Text("JEŠTĚ NENÍ VYDÁNO")
+                        .font(Theme.label)
+                        .foregroundStyle(Theme.muted)
+                } else if let url = row.app.githubURL {
+                    storeLink("GITHUB", url: url)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Rectangle().fill(Theme.line).frame(height: 1)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 12) {
+                    icon
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.app.name)
+                            .font(.system(size: 22, weight: .bold))
+                        Text(row.app.subtitle)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { library.detailID = row.id }
+                if row.installed == nil {
+                    statusPill
+                }
+                Text(row.app.summary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.white.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let date = row.published {
+                    Text("Naposledy aktualizováno: \(Stamp.day.string(from: date))")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.faint)
+                }
+                if let message = row.message, !message.isEmpty {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                }
+                if let progress = row.progress {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.12))
+                            Rectangle().fill(Theme.pink).frame(width: max(0, geo.size.width * progress))
+                        }
+                    }
+                    .frame(height: 3)
+                }
+                Spacer(minLength: 8)
+                if library.confirmRemoveID == row.id {
+                    Text(removeHint(row))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                    HStack(spacing: 8) {
+                        Button("ZRUŠIT") { library.confirmRemoveID = nil }
+                            .buttonStyle(OutlineButtonStyle())
+                        Button(row.busy ? "MAŽU…" : "DO KOŠE") {
+                            Task {
+                                await library.uninstall(row)
+                                library.confirmRemoveID = nil
+                            }
+                        }
+                        .buttonStyle(DangerButtonStyle())
+                        .disabled(row.busy)
+                    }
+                }
+                HStack(spacing: 8) {
+                    if row.installed != nil && library.confirmRemoveID != row.id {
+                        Button(row.busy ? "PRACUJI…" : "OTEVŘÍT") { library.open(row) }
+                            .buttonStyle(OutlineButtonStyle())
+                            .disabled(row.busy)
+                    }
+                    if row.canInstall && library.confirmRemoveID != row.id {
+                        installButton(row)
+                    } else if row.installed == nil, library.confirmRemoveID != row.id, library.trashedCopy(of: row.app.id) != nil {
+                        Button(row.busy ? "VRACÍM…" : "VRÁTIT Z KOŠE") {
+                            Task { await library.restoreFromTrash(row) }
+                        }
+                        .buttonStyle(FillButtonStyle())
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(row.busy)
+                    } else if let url = row.app.storeURL, library.confirmRemoveID != row.id, row.installed == nil {
+                        Button("APP STORE") { NSWorkspace.shared.open(url) }
+                            .buttonStyle(OutlineButtonStyle())
+                    }
+                    if let url = row.app.storeURL, library.confirmRemoveID != row.id, row.installed != nil {
+                        Button("APP STORE") { NSWorkspace.shared.open(url) }
+                            .buttonStyle(FillButtonStyle())
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    squareIcon(library.isPinned(row.id) ? "bookmark.fill" : "bookmark") {
+                        library.togglePin(row.id)
+                    }
+                    Menu {
+                        Button("Podrobnosti") { library.detailID = row.id }
+                        Button(library.isPinned(row.id) ? "Odepnout" : "Připnout") { library.togglePin(row.id) }
+                        Button("Skrýt") { library.hide(row.id) }
+                        if row.installed != nil {
+                            Button("Odinstalovat…") { library.confirmRemoveID = row.id }
+                        }
+                        if let url = row.installed?.url {
+                            Button("Zobrazit ve Finderu") {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .bold))
+                            .frame(width: 36, height: 36)
+                            .overlay(Rectangle().stroke(Color.white.opacity(0.75), lineWidth: 1))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .frame(width: 36, height: 36)
+                }
+            }
+            .padding(14)
+        }
+        .frame(maxWidth: .infinity, minHeight: 280, alignment: .topLeading)
+        .background(Theme.card)
+        .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+        .foregroundStyle(.white)
+    }
+
+    private var versionLabel: String {
+        if let installed = row.installed { return "V\(installed.version)" }
+        if case .release(let remote) = row.lookup { return "V\(pretty(remote.tag))" }
+        if row.app.appStore { return "iOS" }
+        return "—"
+    }
+
+    @ViewBuilder
+    private var statusPill: some View {
+        let title: String = {
+            if row.app.storeURL != nil { return "APP STORE" }
+            if case .release(let remote) = row.lookup, remote.windowsOnly { return "JEN WINDOWS" }
+            if row.canInstall { return "K DISPOZICI K INSTALACI" }
+            if library.trashedCopy(of: row.app.id) != nil { return "JE V KOŠI" }
+            return "BEZ VEŘEJNÉHO RELEASE"
+        }()
+        Text(title)
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .tracking(0.6)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.black)
+            .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+    }
+
+    private func storeLink(_ title: String, url: URL) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 4) {
+                Text(title)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .font(Theme.label)
+            .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func removeHint(_ row: Library.Row) -> String {
+        if row.app.appStore, row.app.storeURL == nil {
+            return "Přesunout do Koše? V App Storu ještě není, launcher ji znovu nestáhne."
+        }
+        if row.app.storeURL != nil {
+            return "Přesunout do Koše? Znovu ji vezmeš z App Storu."
+        }
+        if row.canInstall {
+            return "Přesunout do Koše? Než ho vysypeš, jde ji vrátit."
+        }
+        return "Veřejný balíček pro macOS není. Po vysypání Koše ji launcher znovu nestáhne."
+    }
+
+    private var icon: some View {
+        AppGlyph(image: library.iconImage(for: row), side: 54)
+    }
+
+    @ViewBuilder
+    private func installButton(_ row: Library.Row) -> some View {
+        let title = row.busy ? "STAHUJI…" : (row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT")
+        if row.installed == nil {
+            Button(title) { Task { await library.install(row) } }
+                .buttonStyle(OutlineButtonStyle())
+                .disabled(row.busy)
+        } else {
+            Button(title) { Task { await library.install(row) } }
+                .buttonStyle(FillButtonStyle())
+                .fixedSize(horizontal: true, vertical: false)
+                .disabled(row.busy)
+        }
+    }
+
+    private func squareIcon(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 36, height: 36)
+                .overlay(Rectangle().stroke(Color.white.opacity(0.75), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pretty(_ tag: String) -> String {
+        var text = tag
+        if text.first?.lowercased() == "v" { text.removeFirst() }
+        return text
+    }
+}
+
+struct TableLine: View {
+    let row: Library.Row
+    let library: Library
+
+    var body: some View {
+        HStack(spacing: 14) {
+            icon
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.app.name).font(.system(size: 15, weight: .semibold))
+                Text(row.app.subtitle).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { library.detailID = row.id }
+            Text(versionLabel)
+                .font(Theme.label)
+                .foregroundStyle(Theme.pink)
+                .frame(width: 72, alignment: .leading)
+            Text(row.message ?? status)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(2)
+                .frame(width: 180, alignment: .leading)
+            Text(row.published.map { Stamp.day.string(from: $0) } ?? "—")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.faint)
+                .frame(width: 110, alignment: .leading)
+            if row.installed != nil {
+                Button("OTEVŘÍT") { library.open(row) }
+                    .buttonStyle(CompactOutlineStyle())
+            }
+            if row.canInstall {
+                Button(row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT") {
+                    Task { await library.install(row) }
+                }
+                .buttonStyle(CompactOutlineStyle())
+                .disabled(row.busy)
+            } else if let url = row.app.storeURL {
+                Button("APP STORE") { NSWorkspace.shared.open(url) }
+                    .buttonStyle(CompactOutlineStyle())
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .foregroundStyle(.white)
+    }
+
+    private var icon: some View {
+        AppGlyph(image: library.iconImage(for: row), side: 28)
+    }
+
+    private var versionLabel: String {
+        if let installed = row.installed { return installed.version }
+        if row.app.appStore { return "iOS" }
+        if case .release(let remote) = row.lookup {
+            var text = remote.tag
+            if text.first?.lowercased() == "v" { text.removeFirst() }
+            return text
+        }
+        return "—"
+    }
+
+    private var status: String {
+        if row.app.storeURL != nil, row.installed == nil { return "App Store" }
+        if row.updateAvailable { return "je novější verze" }
+        if row.installed != nil { return "nainstalováno" }
+        if case .release(let remote) = row.lookup, remote.windowsOnly { return "jen Windows" }
+        if row.canInstall { return "k dispozici" }
+        return "bez release"
+    }
+}
+
+struct DetailOverlay: View {
+    @Bindable var library: Library
+    @State private var shot = 0
+    @State private var confirmRemove = false
+
+    private var row: Library.Row? {
+        library.rows.first { $0.id == library.detailID }
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.62).ignoresSafeArea()
+                .onTapGesture { library.detailID = nil }
+            if let row {
+                detail(row)
+            }
+        }
+        .onChange(of: library.detailID) {
+            shot = 0
+            confirmRemove = false
+        }
+    }
+
+    private func detail(_ row: Library.Row) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.app.name).font(.system(size: 26, weight: .bold))
+                    Text(row.app.subtitle).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                Spacer()
+                Button {
+                    library.detailID = neighbor(of: row.id, step: -1)
+                } label: {
+                    Image(systemName: "chevron.left").frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    library.detailID = neighbor(of: row.id, step: 1)
+                } label: {
+                    Image(systemName: "chevron.right").frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    library.detailID = nil
+                } label: {
+                    Image(systemName: "xmark").frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    screenshot(row)
+                    Text(row.app.story)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color.white.opacity(0.86))
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        fact("Verze", row.installed?.version ?? (row.app.appStore ? "jen iPhone" : "není nainstalováno"))
+                        fact("Umístění", row.installed?.url.path ?? "—")
+                        if case .release(let remote) = row.lookup {
+                            fact("Release", remote.tag)
+                            if let date = remote.published { fact("Vydáno", Stamp.day.string(from: date)) }
+                            if let name = remote.assetName { fact("Balíček", name) }
+                        }
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 8)
+            }
+            .frame(maxHeight: 520)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if confirmRemove {
+                    Text(removeWarning(row))
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted)
+                    HStack(spacing: 8) {
+                        Button("ZRUŠIT") { confirmRemove = false }
+                            .buttonStyle(OutlineButtonStyle())
+                        Button(row.busy ? "MAŽU…" : "DO KOŠE") {
+                            Task {
+                                await library.uninstall(row)
+                                confirmRemove = false
+                            }
+                        }
+                        .buttonStyle(DangerButtonStyle())
+                        .disabled(row.busy)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        if row.installed != nil {
+                            Button("OTEVŘÍT") { library.open(row) }
+                                .buttonStyle(OutlineButtonStyle())
+                            Button("ODINSTALOVAT") { confirmRemove = true }
+                                .buttonStyle(OutlineButtonStyle())
+                        }
+                        if row.canInstall {
+                            Button(row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT") {
+                                Task { await library.install(row) }
+                            }
+                            .buttonStyle(FillButtonStyle())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(row.busy)
+                        } else if let url = row.app.storeURL {
+                            Button("APP STORE") { NSWorkspace.shared.open(url) }
+                                .buttonStyle(FillButtonStyle())
+                                .fixedSize(horizontal: true, vertical: false)
+                        } else if row.installed == nil, library.trashedCopy(of: row.app.id) != nil {
+                            Button(row.busy ? "VRACÍM…" : "VRÁTIT Z KOŠE") {
+                                Task { await library.restoreFromTrash(row) }
+                            }
+                            .buttonStyle(FillButtonStyle())
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(row.busy)
+                        }
+                    }
+                }
+                if let message = row.message {
+                    Text(message).font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(2)
+                }
+            }
+            .padding(22)
+        }
+        .frame(width: 760)
+        .background(Theme.card)
+        .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+        .foregroundStyle(.white)
+    }
+
+    @ViewBuilder
+    private func screenshot(_ row: Library.Row) -> some View {
+        let names = row.app.shots
+        let index = min(shot, max(names.count - 1, 0))
+        if names.isEmpty {
+            EmptyView()
+        } else if let image = Shots.image(names[index]) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 340)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.black)
+                    .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+                if names.count > 1 {
+                    HStack(spacing: 6) {
+                        Button {
+                            shot = (index - 1 + names.count) % names.count
+                        } label: {
+                            Image(systemName: "chevron.left").frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                        Text("\(index + 1) / \(names.count)")
+                            .font(Theme.label)
+                        Button {
+                            shot = (index + 1) % names.count
+                        } label: {
+                            Image(systemName: "chevron.right").frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.72))
+                    .padding(8)
+                }
+            }
+        }
+    }
+
+    private func removeWarning(_ row: Library.Row) -> String {
+        if row.app.appStore, row.app.storeURL == nil {
+            return "Aplikace se přesune do Koše. Když právě běží, launcher ji předtím zavře. V App Storu ještě není, takže ji launcher znovu nestáhne."
+        }
+        if row.app.storeURL != nil {
+            return "Aplikace se přesune do Koše. Když právě běží, launcher ji předtím zavře. Znovu ji vezmeš z App Storu."
+        }
+        if row.canInstall {
+            return "Aplikace se přesune do Koše. Když právě běží, launcher ji předtím zavře. Než Koš vysypeš, jde ji vrátit."
+        }
+        return "Veřejný instalační balíček pro macOS není, launcher ji po smazání znovu nestáhne. Dokud je v Koši, jde ji vrátit. Když právě běží, launcher ji předtím zavře."
+    }
+
+    private func fact(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label.uppercased()).font(Theme.label).foregroundStyle(Theme.faint).frame(width: 80, alignment: .leading)
+            Text(value).font(.system(size: 13)).lineLimit(2).truncationMode(.middle)
+        }
+    }
+
+    private func neighbor(of id: String, step: Int) -> String? {
+        let ids = library.rows.map(\.id)
+        guard let index = ids.firstIndex(of: id) else { return id }
+        let next = index + step
+        if next < 0 || next >= ids.count { return id }
+        return ids[next]
+    }
+}
+
+struct SettingsOverlay: View {
+    @Bindable var library: Library
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.62).ignoresSafeArea()
+                .onTapGesture { library.showSettings = false }
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("Nastavení").font(.system(size: 26, weight: .bold))
+                    Spacer()
+                    Button { library.showSettings = false } label: {
+                        Image(systemName: "xmark").frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                }
+                group("Aktualizace") {
+                    Text("Veřejné releasy se čtou z GitHubu. Soukromá repa (Monitor, QR) launcher bez přihlášení nevidí.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted)
+                    Button(library.checking ? "KONTROLUJI…" : "ZKONTROLOVAT TEĎ") {
+                        Task { await library.checkUpdates() }
+                    }
+                    .buttonStyle(OutlineButtonStyle())
+                    .disabled(library.checking)
+                }
+                if !library.hiddenRows.isEmpty {
+                    group("Skryté aplikace") {
+                        ForEach(library.hiddenRows) { row in
+                            HStack {
+                                Text(row.app.name)
+                                Spacer()
+                                Button("Zobrazit") { library.unhide(row.id) }
+                                    .buttonStyle(CompactOutlineStyle())
+                            }
+                        }
+                    }
+                }
+                group("O aplikaci") {
+                    Text("Seznam Aplikací \(SelfUpdate.currentVersion())")
+                        .font(.system(size: 13))
+                    Text("Jedno místo pro instalaci, aktualizaci a spuštění.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.muted)
+                    Button("ZKONTROLOVAT AKTUALIZACI LAUNCHERU") {
+                        SelfUpdate.check(interactive: true)
+                    }
+                    .buttonStyle(OutlineButtonStyle())
+                }
+            }
+            .padding(24)
+            .frame(width: 520)
+            .background(Theme.card)
+            .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+            .foregroundStyle(.white)
+        }
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased()).font(Theme.label).tracking(1.2).foregroundStyle(Theme.faint)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+    }
+}
+
+struct AppGlyph: View {
+    let image: NSImage?
+    var side: CGFloat
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable()
+            } else {
+                Image(systemName: "app.dashed")
+                    .font(.system(size: side * 0.48))
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .frame(width: side, height: side)
+    }
+}
+
+enum Shots {
+    static func image(_ name: String) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "shots") else {
+            return nil
+        }
+        return NSImage(contentsOf: url)
+    }
+}
+
+struct DangerButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .bold))
+            .tracking(1.1)
+            .frame(maxWidth: .infinity)
+            .frame(height: 38)
+            .background(configuration.isPressed ? Theme.pink.opacity(0.8) : Theme.pink)
+            .foregroundStyle(.white)
+    }
+}
+
+struct OutlineButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .bold))
+            .tracking(1.2)
+            .frame(maxWidth: .infinity)
+            .frame(height: 38)
+            .background(configuration.isPressed ? Color.white.opacity(0.08) : Color.clear)
+            .overlay(Rectangle().stroke(Color.white.opacity(0.85), lineWidth: 1))
+            .foregroundStyle(.white)
+    }
+}
+
+struct FillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .bold))
+            .tracking(0.6)
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(configuration.isPressed ? Color.white.opacity(0.85) : Color.white)
+            .foregroundStyle(.black)
+    }
+}
+
+struct CompactOutlineStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .bold))
+            .tracking(0.8)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+            .foregroundStyle(.white)
+    }
+}
+
+enum Stamp {
+    static let day: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "cs_CZ")
+        formatter.dateFormat = "d. M. yyyy"
+        return formatter
+    }()
+}

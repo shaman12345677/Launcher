@@ -1,0 +1,631 @@
+import AppKit
+import Foundation
+
+@MainActor
+@Observable
+final class Library {
+    struct Row: Identifiable {
+        let app: CatalogApp
+        var installed: InstalledApp?
+        var lookup: ReleaseLookup = .none
+        var busy = false
+        var message: String?
+        var progress: Double?
+
+        var id: String { app.id }
+
+        var published: Date? {
+            if case .release(let remote) = lookup { return remote.published }
+            return nil
+        }
+
+        var versionText: String {
+            installed?.version ?? "není nainstalováno"
+        }
+
+        var updateAvailable: Bool {
+            guard let installed, case .release(let remote) = lookup, remote.assetURL != nil else {
+                return false
+            }
+            return VersionCompare.compare(installed.version, remote.tag) == .orderedAscending
+        }
+
+        var canInstall: Bool {
+            guard case .release(let remote) = lookup, remote.assetURL != nil else { return false }
+            return installed == nil || updateAvailable
+        }
+    }
+
+    enum LayoutMode: String {
+        case grid, table
+    }
+
+    enum SortMode: String, CaseIterable {
+        case nameAsc, nameDesc, updated, frequent
+
+        var title: String {
+            switch self {
+            case .nameAsc: "Název (A–Z)"
+            case .nameDesc: "Název (Z–A)"
+            case .updated: "Naposledy aktualizováno"
+            case .frequent: "Nejčastěji používané"
+            }
+        }
+    }
+
+    var rows: [Row] = CatalogApp.all.map { Row(app: $0) }
+    var checking = false
+    var query = ""
+    var layout: LayoutMode = .grid
+    var sort: SortMode = .nameAsc
+    var detailID: String?
+    var confirmRemoveID: String?
+    var showSettings = false
+    var lastChecked: Date?
+    var hiddenIDs: Set<String> = []
+    var pinnedIDs: Set<String> = []
+    private var opens: [String: Int] = [:]
+
+    init() {
+        let defaults = UserDefaults.standard
+        hiddenIDs = Set(defaults.stringArray(forKey: "launcher.hidden") ?? [])
+        pinnedIDs = Set(defaults.stringArray(forKey: "launcher.pinned") ?? [])
+        if let raw = defaults.dictionary(forKey: "launcher.opens") as? [String: Int] {
+            opens = raw
+        }
+        if let raw = defaults.string(forKey: "launcher.sort"), let mode = SortMode(rawValue: raw) {
+            sort = mode
+        }
+        if let raw = defaults.string(forKey: "launcher.layout"), let mode = LayoutMode(rawValue: raw) {
+            layout = mode
+        }
+    }
+
+    var updateCount: Int { rows.filter(\.updateAvailable).count }
+
+    func visible() -> [Row] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return rows
+            .filter { !hiddenIDs.contains($0.id) }
+            .filter { row in
+                guard !needle.isEmpty else { return true }
+                let hay = "\(row.app.name) \(row.app.subtitle) \(row.app.summary)".lowercased()
+                return hay.contains(needle)
+            }
+            .sorted { lhs, rhs in
+                let leftPin = pinnedIDs.contains(lhs.id)
+                let rightPin = pinnedIDs.contains(rhs.id)
+                if leftPin != rightPin { return leftPin }
+                switch sort {
+                case .nameAsc:
+                    return lhs.app.name.localizedCaseInsensitiveCompare(rhs.app.name) == .orderedAscending
+                case .nameDesc:
+                    return lhs.app.name.localizedCaseInsensitiveCompare(rhs.app.name) == .orderedDescending
+                case .updated:
+                    return (lhs.published ?? .distantPast) > (rhs.published ?? .distantPast)
+                case .frequent:
+                    return (opens[lhs.id] ?? 0) > (opens[rhs.id] ?? 0)
+                }
+            }
+    }
+
+    func isPinned(_ id: String) -> Bool { pinnedIDs.contains(id) }
+
+    func togglePin(_ id: String) {
+        if pinnedIDs.contains(id) { pinnedIDs.remove(id) } else { pinnedIDs.insert(id) }
+        UserDefaults.standard.set(Array(pinnedIDs), forKey: "launcher.pinned")
+    }
+
+    func hide(_ id: String) {
+        hiddenIDs.insert(id)
+        if detailID == id { detailID = nil }
+        UserDefaults.standard.set(Array(hiddenIDs), forKey: "launcher.hidden")
+    }
+
+    func unhide(_ id: String) {
+        hiddenIDs.remove(id)
+        UserDefaults.standard.set(Array(hiddenIDs), forKey: "launcher.hidden")
+    }
+
+    func setSort(_ mode: SortMode) {
+        sort = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "launcher.sort")
+    }
+
+    func setLayout(_ mode: LayoutMode) {
+        layout = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "launcher.layout")
+    }
+
+    var hiddenRows: [Row] { rows.filter { hiddenIDs.contains($0.id) } }
+
+    func reloadInstalled() {
+        let found = Self.scanApplications()
+        for index in rows.indices {
+            rows[index].installed = found[rows[index].app.id]
+            if let url = rows[index].installed?.url {
+                AppIcons.store(from: url, id: rows[index].app.id)
+                if !rows[index].busy {
+                    rows[index].message = nil
+                    rows[index].progress = nil
+                }
+                UserDefaults.standard.removeObject(forKey: Self.trashKey(rows[index].app.id))
+            } else if let url = trashedCopy(of: rows[index].app.id) {
+                AppIcons.store(from: url, id: rows[index].app.id)
+            }
+        }
+    }
+
+    func trashedCopy(of id: String) -> URL? {
+        guard let path = UserDefaults.standard.string(forKey: Self.trashKey(id)) else { return nil }
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    func restoreFromTrash(_ row: Row) async {
+        guard let index = rows.firstIndex(where: { $0.id == row.id }),
+              let source = trashedCopy(of: row.app.id)
+        else { return }
+        rows[index].busy = true
+        rows[index].message = "Vracím z Koše…"
+        let destination = URL(fileURLWithPath: "/Applications", isDirectory: true)
+            .appendingPathComponent(row.app.name + ".app")
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: source, to: destination)
+            UserDefaults.standard.removeObject(forKey: Self.trashKey(row.app.id))
+            rows[index].message = nil
+            reloadInstalled()
+        } catch {
+            rows[index].message = error.localizedDescription
+        }
+        rows[index].busy = false
+    }
+
+    private static func trashKey(_ id: String) -> String {
+        "launcher.trash.\(id)"
+    }
+
+    func checkUpdates() async {
+        checking = true
+        defer { checking = false }
+        reloadInstalled()
+        await withTaskGroup(of: (String, ReleaseLookup).self) { group in
+            for row in rows {
+                guard let repo = row.app.repo else { continue }
+                group.addTask {
+                    (row.app.id, await GitHub.latest(repo: repo))
+                }
+            }
+            for await (id, lookup) in group {
+                guard let index = rows.firstIndex(where: { $0.app.id == id }) else { continue }
+                rows[index].lookup = lookup
+            }
+        }
+        lastChecked = Date()
+    }
+
+    func iconImage(for row: Row) -> NSImage? {
+        if let url = row.installed?.url {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        if let url = trashedCopy(of: row.id) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        return AppIcons.cached(row.id) ?? AppIcons.bundled(row.id)
+    }
+
+    func open(_ row: Row) {
+        guard let url = row.installed?.url else { return }
+        opens[row.id, default: 0] += 1
+        UserDefaults.standard.set(opens, forKey: "launcher.opens")
+        let configuration = NSWorkspace.OpenConfiguration()
+        // Launcher spuštěný z terminálu má Homebrew dřív než /usr/bin.
+        // Odstranění pozadí pak vezme python3 bez Pillow. Finder má pořadí opačně.
+        configuration.environment = ["PATH": Self.finderPath()]
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in }
+    }
+
+    private static func finderPath() -> String {
+        let files = ["/etc/paths"] + ((try? FileManager.default.contentsOfDirectory(atPath: "/etc/paths.d")) ?? [])
+            .sorted()
+            .map { "/etc/paths.d/\($0)" }
+        let parts = files.flatMap { path -> [String] in
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+            return text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
+        }
+        if parts.isEmpty { return "/usr/bin:/bin:/usr/sbin:/sbin" }
+        return parts.joined(separator: ":")
+    }
+
+    func uninstall(_ row: Row) async {
+        guard let index = rows.firstIndex(where: { $0.id == row.id }),
+              let url = rows[index].installed?.url
+        else { return }
+        AppIcons.store(from: url, id: row.app.id)
+        rows[index].busy = true
+        rows[index].message = "Přesouvám do Koše…"
+        if let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == row.app.id }) {
+            running.terminate()
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        do {
+            var trashed: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
+            if let path = trashed?.path {
+                UserDefaults.standard.set(path, forKey: Self.trashKey(row.app.id))
+            }
+            rows[index].message = "Je v Koši. Než Koš vysypeš, jde ji vrátit."
+            reloadInstalled()
+        } catch {
+            rows[index].message = error.localizedDescription
+        }
+        rows[index].busy = false
+    }
+
+    func installUpdates() async {
+        let ids = rows.filter(\.updateAvailable).map(\.id)
+        for id in ids {
+            guard let row = rows.first(where: { $0.id == id }) else { continue }
+            await install(row)
+        }
+    }
+
+    func install(_ row: Row) async {
+        guard let index = rows.firstIndex(where: { $0.id == row.id }),
+              case .release(let remote) = rows[index].lookup,
+              let assetURL = remote.assetURL
+        else { return }
+        rows[index].busy = true
+        rows[index].progress = 0
+        rows[index].message = "Stahuji \(remote.assetName ?? "balíček")…"
+        let rowID = row.id
+        do {
+            try await Installer.install(asset: assetURL) { written, expected in
+                Task { @MainActor in
+                    guard let current = self.rows.firstIndex(where: { $0.id == rowID }) else { return }
+                    self.rows[current].message = Self.downloadStatus(written: written, expected: expected)
+                    if expected > 0 {
+                        self.rows[current].progress = min(1, Double(written) / Double(expected))
+                    }
+                }
+            }
+            if let current = rows.firstIndex(where: { $0.id == rowID }) {
+                rows[current].progress = nil
+                rows[current].message = "Nainstalováno"
+            }
+            reloadInstalled()
+        } catch {
+            if let current = rows.firstIndex(where: { $0.id == rowID }) {
+                rows[current].message = error.localizedDescription
+                rows[current].progress = nil
+            }
+        }
+        if let current = rows.firstIndex(where: { $0.id == rowID }) {
+            rows[current].busy = false
+            rows[current].progress = nil
+        }
+    }
+
+    private static func downloadStatus(written: Int64, expected: Int64) -> String {
+        let done = ByteCountFormatter.string(fromByteCount: written, countStyle: .file)
+        guard expected > 0 else { return "Stahuji \(done)" }
+        let total = ByteCountFormatter.string(fromByteCount: expected, countStyle: .file)
+        let percent = Int((Double(written) / Double(expected) * 100).rounded())
+        return "Stahuji \(done) z \(total) · \(percent) %"
+    }
+
+    static func scanApplications() -> [String: InstalledApp] {
+        let root = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )) ?? []
+        var found: [String: InstalledApp] = [:]
+        for url in urls where url.pathExtension == "app" {
+            guard let bundle = Bundle(url: url),
+                  let bundleID = bundle.bundleIdentifier,
+                  CatalogApp.all.contains(where: { $0.id == bundleID })
+            else { continue }
+            let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+            let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+                ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String
+                ?? url.deletingPathExtension().lastPathComponent
+            found[bundleID] = InstalledApp(bundleID: bundleID, name: name, version: version, url: url)
+        }
+        return found
+    }
+}
+
+enum GitHub {
+    struct Release: Decodable {
+        let tagName: String
+        let publishedAt: String?
+        let assets: [Asset]
+
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name"
+            case publishedAt = "published_at"
+            case assets
+        }
+    }
+
+    struct Asset: Decodable {
+        let name: String
+        let browserDownloadURL: String
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case browserDownloadURL = "browser_download_url"
+        }
+    }
+
+    static func latest(repo: String) async -> ReleaseLookup {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
+            return .unavailable
+        }
+        var request = URLRequest(url: url)
+        request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .unavailable }
+            if http.statusCode == 404 { return .unavailable }
+            guard http.statusCode == 200 else { return .unavailable }
+            let release = try JSONDecoder().decode(Release.self, from: data)
+            let published = Self.date(from: release.publishedAt)
+            let pairs = release.assets.map { ($0.name, $0.browserDownloadURL) }
+            if let picked = MacAsset.pick(from: pairs), let assetURL = URL(string: picked.url) {
+                let version = await packageVersion(in: release, assetName: picked.name)
+                return .release(RemoteRelease(
+                    tag: version,
+                    assetName: picked.name,
+                    assetURL: assetURL,
+                    windowsOnly: false,
+                    published: published
+                ))
+            }
+            return .release(RemoteRelease(
+                tag: release.tagName,
+                assetName: nil,
+                assetURL: nil,
+                windowsOnly: MacAsset.windowsOnly(release.assets.map(\.name)),
+                published: published
+            ))
+        } catch {
+            return .unavailable
+        }
+    }
+
+    private static func packageVersion(in release: Release, assetName: String) async -> String {
+        if let yml = release.assets.first(where: { $0.name == "latest-mac.yml" }),
+           let url = URL(string: yml.browserDownloadURL) {
+            var request = URLRequest(url: url)
+            request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let text = String(data: data, encoding: .utf8),
+               let version = MacAsset.version(inYml: text) {
+                return version
+            }
+        }
+        if let version = MacAsset.version(in: assetName) { return version }
+        return release.tagName
+    }
+
+    private static func date(from raw: String?) -> Date? {
+        guard let raw else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: raw) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: raw)
+    }
+}
+
+enum Installer {
+    static func install(asset: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
+        guard asset.host == "github.com" || asset.host == "release-assets.githubusercontent.com" || asset.host?.hasSuffix("github.com") == true else {
+            throw InstallError.message("Odkaz ke stažení není z GitHubu.")
+        }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+
+        let package = work.appendingPathComponent(asset.lastPathComponent)
+        try await DownloadProgress.save(asset, to: package, progress: progress)
+
+        let appURL: URL
+        if package.pathExtension.lowercased() == "dmg" {
+            appURL = try mount(package, work: work)
+        } else {
+            let unpack = work.appendingPathComponent("unpack", isDirectory: true)
+            try run("/usr/bin/ditto", ["-xk", package.path, unpack.path])
+            guard let found = findApp(in: unpack) else {
+                throw InstallError.message("V balíčku není aplikace.")
+            }
+            appURL = found
+        }
+
+        let destination = URL(fileURLWithPath: "/Applications", isDirectory: true)
+            .appendingPathComponent(appURL.lastPathComponent)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        try run("/usr/bin/ditto", [appURL.path, destination.path])
+    }
+
+    private static func mount(_ dmg: URL, work: URL) throws -> URL {
+        let mount = work.appendingPathComponent("mnt", isDirectory: true)
+        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+        try run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mount.path, dmg.path])
+        defer { _ = try? run("/usr/bin/hdiutil", ["detach", mount.path]) }
+        guard let app = findApp(in: mount) else {
+            throw InstallError.message("V obrazu disku není aplikace.")
+        }
+        let copy = work.appendingPathComponent(app.lastPathComponent)
+        try run("/usr/bin/ditto", [app.path, copy.path])
+        return copy
+    }
+
+    private static func findApp(in root: URL) -> URL? {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        var best: URL?
+        var bestDepth = Int.max
+        for case let url as URL in enumerator {
+            guard url.pathExtension == "app" else { continue }
+            let depth = url.pathComponents.count
+            if depth < bestDepth {
+                best = url
+                bestDepth = depth
+            }
+            enumerator.skipDescendants()
+        }
+        return best
+    }
+
+    @discardableResult
+    private static func run(_ launch: String, _ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: launch)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        process.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let output = String(data: data, encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0 else {
+            throw InstallError.message(output.isEmpty ? "Příkaz selhal (\(launch))." : output)
+        }
+        return output
+    }
+}
+
+private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private let destination: URL
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var failure: Error?
+    private var session: URLSession?
+
+    init(destination: URL, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+        self.destination = destination
+        self.onProgress = onProgress
+    }
+
+    static func save(_ url: URL, to destination: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
+        let box = DownloadProgress(destination: destination, onProgress: progress)
+        try await box.run(url)
+    }
+
+    private func run(_ url: URL) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            self.continuation = continuation
+            let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+            self.session = session
+            session.downloadTask(with: url).resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        onProgress(totalBytesWritten, totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else {
+            failure = InstallError.message("Stažení selhalo (\(code)).")
+            return
+        }
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: location, to: destination)
+        } catch {
+            failure = error
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            continuation?.resume(throwing: error)
+        } else if let failure {
+            continuation?.resume(throwing: failure)
+        } else {
+            continuation?.resume()
+        }
+        continuation = nil
+        session.finishTasksAndInvalidate()
+    }
+}
+
+enum InstallError: LocalizedError {
+    case message(String)
+    var errorDescription: String? {
+        switch self {
+        case .message(let text): return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+}
+
+enum AppIcons {
+    private static var directory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Aplikace/icons", isDirectory: true)
+    }
+
+    private static func file(for id: String) -> URL {
+        directory.appendingPathComponent(id).appendingPathExtension("png")
+    }
+
+    static func store(from appURL: URL, id: String) {
+        let image = NSWorkspace.shared.icon(forFile: appURL.path)
+        let side = 256
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: side,
+            pixelsHigh: side,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? png.write(to: file(for: id))
+    }
+
+    static func cached(_ id: String) -> NSImage? {
+        NSImage(contentsOf: file(for: id))
+    }
+
+    static func bundled(_ id: String) -> NSImage? {
+        guard let url = Bundle.main.url(forResource: id, withExtension: "png", subdirectory: "icons") else {
+            return nil
+        }
+        return NSImage(contentsOf: url)
+    }
+}
