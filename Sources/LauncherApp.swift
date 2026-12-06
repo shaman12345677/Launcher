@@ -64,6 +64,7 @@ struct ContentView: View {
         .task {
             library.reloadInstalled()
             await library.checkUpdates()
+            await library.checkCursor()
         }
     }
 
@@ -80,8 +81,9 @@ struct ContentView: View {
                     .font(.system(size: 15))
                     .frame(width: 36, height: 32)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressButtonStyle())
             .help(library.updateCount > 0 ? "\(library.updateCount) aktualizací" : "Oznámení")
+            cursorControl
             Button {
                 library.showSettings = true
             } label: {
@@ -89,13 +91,45 @@ struct ContentView: View {
                     .font(.system(size: 15))
                     .frame(width: 36, height: 32)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressButtonStyle())
         }
         .padding(.leading, 78)
         .padding(.trailing, 8)
         .padding(.top, 8)
         .padding(.bottom, 6)
         .foregroundStyle(.white)
+    }
+
+    @ViewBuilder
+    private var cursorControl: some View {
+        switch library.cursor {
+        case .offer(let version, _, let installed):
+            Button(installed ? "AKTUALIZOVAT CURSOR" : "INSTALOVAT CURSOR") {
+                Task { await library.installCursor() }
+            }
+            .buttonStyle(CompactOutlineStyle())
+            .fixedSize()
+            .help(installed ? "Nová verze \(version)" : "Verze \(version)")
+        case .working(let label):
+            Button(label) {}
+                .buttonStyle(CompactOutlineStyle())
+                .fixedSize()
+                .disabled(true)
+        case .current(let version):
+            Text("CURSOR \(version)")
+                .font(Theme.label)
+                .foregroundStyle(Theme.muted)
+                .help("Cursor je aktuální")
+        case .failed(let message):
+            Button("CURSOR ZNOVU") {
+                Task { await library.checkCursor() }
+            }
+            .buttonStyle(CompactOutlineStyle())
+            .fixedSize()
+            .help(message)
+        case .idle:
+            EmptyView()
+        }
     }
 
     private var toolbar: some View {
@@ -105,16 +139,21 @@ struct ContentView: View {
                 tab("SKRYTÉ", selected: false) { library.showSettings = true }
             }
             iconButton("arrow.clockwise") {
-                Task { await library.checkUpdates() }
+                Task {
+                    await library.checkUpdates()
+                    await library.checkCursor()
+                }
             }
             .disabled(library.checking)
             .opacity(library.checking ? 0.4 : 1)
             Spacer()
-            if library.updateCount > 0 {
-                Button("AKTUALIZOVAT VŠE (\(library.updateCount))") {
+            if library.installingAll || library.updateCount > 0 {
+                Button(library.installingAll ? "AKTUALIZUJI…" : "AKTUALIZOVAT VŠE (\(library.updateCount))") {
                     Task { await library.installUpdates() }
                 }
                 .buttonStyle(FillButtonStyle())
+                .disabled(library.installingAll)
+                .opacity(library.installingAll ? 0.72 : 1)
             }
             Text("SEŘADIT")
                 .font(Theme.label)
@@ -134,6 +173,7 @@ struct ContentView: View {
                 .padding(.horizontal, 12)
                 .frame(height: 34)
                 .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
+                .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -174,7 +214,7 @@ struct ContentView: View {
                 .background(on ? Color.white : Color.clear)
                 .foregroundStyle(on ? Color.black : Color.white)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle())
     }
 
     private func tab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -188,7 +228,7 @@ struct ContentView: View {
                 .foregroundStyle(selected ? Color.black : Color.white)
                 .overlay(Rectangle().stroke(selected ? Color.white : Theme.line, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle())
     }
 
     private func iconButton(_ symbol: String, action: @escaping () -> Void) -> some View {
@@ -198,7 +238,7 @@ struct ContentView: View {
                 .frame(width: 36, height: 34)
                 .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle())
     }
 
     private var board: some View {
@@ -260,12 +300,20 @@ struct ContentView: View {
     }
 
     private var footer: some View {
-        HStack {
+        HStack(spacing: 18) {
             Text(footerText)
                 .font(Theme.label)
                 .tracking(1.1)
                 .foregroundStyle(Theme.faint)
-            Spacer()
+            Spacer(minLength: 12)
+            Text("© 2026 SAMEK TOMÁŠ")
+                .font(Theme.label)
+                .tracking(1.1)
+                .foregroundStyle(Theme.faint)
+            Text("VERZE \(SelfUpdate.currentVersion())")
+                .font(Theme.label)
+                .tracking(1.1)
+                .foregroundStyle(Theme.faint)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
@@ -420,6 +468,7 @@ struct AppCard: View {
                             .font(.system(size: 13, weight: .bold))
                             .frame(width: 36, height: 36)
                             .overlay(Rectangle().stroke(Color.white.opacity(0.75), lineWidth: 1))
+                            .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
@@ -490,7 +539,7 @@ struct AppCard: View {
 
     @ViewBuilder
     private func installButton(_ row: Library.Row) -> some View {
-        let title = row.busy ? "STAHUJI…" : (row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT")
+        let title = row.busy ? "STAHUJI…" : (library.installingAll && row.updateAvailable ? "ČEKÁ…" : (row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT"))
         if row.installed == nil {
             Button(title) { Task { await library.install(row) } }
                 .buttonStyle(OutlineButtonStyle())
@@ -510,7 +559,7 @@ struct AppCard: View {
                 .frame(width: 36, height: 36)
                 .overlay(Rectangle().stroke(Color.white.opacity(0.75), lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressButtonStyle())
     }
 
     private func pretty(_ tag: String) -> String {
@@ -552,11 +601,11 @@ struct TableLine: View {
                     .buttonStyle(CompactOutlineStyle())
             }
             if row.canInstall {
-                Button(row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT") {
+                Button(row.busy ? "STAHUJI…" : (library.installingAll ? "ČEKÁ…" : (row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT"))) {
                     Task { await library.install(row) }
                 }
                 .buttonStyle(CompactOutlineStyle())
-                .disabled(row.busy)
+                .disabled(row.busy || library.installingAll)
             } else if let url = row.app.storeURL {
                 Button("APP STORE") { NSWorkspace.shared.open(url) }
                     .buttonStyle(CompactOutlineStyle())
@@ -628,19 +677,19 @@ struct DetailOverlay: View {
                 } label: {
                     Image(systemName: "chevron.left").frame(width: 32, height: 32)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressButtonStyle())
                 Button {
                     library.detailID = neighbor(of: row.id, step: 1)
                 } label: {
                     Image(systemName: "chevron.right").frame(width: 32, height: 32)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressButtonStyle())
                 Button {
                     library.detailID = nil
                 } label: {
                     Image(systemName: "xmark").frame(width: 32, height: 32)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressButtonStyle())
             }
             .padding(.horizontal, 22)
             .padding(.top, 18)
@@ -695,12 +744,12 @@ struct DetailOverlay: View {
                                 .buttonStyle(OutlineButtonStyle())
                         }
                         if row.canInstall {
-                            Button(row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT") {
+                            Button(row.busy ? "STAHUJI…" : (library.installingAll ? "ČEKÁ…" : (row.installed == nil ? "INSTALOVAT" : "AKTUALIZOVAT"))) {
                                 Task { await library.install(row) }
                             }
                             .buttonStyle(FillButtonStyle())
                             .fixedSize(horizontal: true, vertical: false)
-                            .disabled(row.busy)
+                            .disabled(row.busy || library.installingAll)
                         } else if let url = row.app.storeURL {
                             Button("APP STORE") { NSWorkspace.shared.open(url) }
                                 .buttonStyle(FillButtonStyle())
@@ -749,7 +798,7 @@ struct DetailOverlay: View {
                         } label: {
                             Image(systemName: "chevron.left").frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressButtonStyle())
                         Text("\(index + 1) / \(names.count)")
                             .font(Theme.label)
                         Button {
@@ -757,7 +806,7 @@ struct DetailOverlay: View {
                         } label: {
                             Image(systemName: "chevron.right").frame(width: 28, height: 28)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressButtonStyle())
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -811,7 +860,7 @@ struct SettingsOverlay: View {
                     Button { library.showSettings = false } label: {
                         Image(systemName: "xmark").frame(width: 32, height: 32)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressButtonStyle())
                 }
                 group("Aktualizace") {
                     Text("Veřejné releasy se čtou z GitHubu. Soukromá repa (Monitor, QR) launcher bez přihlášení nevidí.")
@@ -893,6 +942,16 @@ enum Shots {
     }
 }
 
+struct PressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.white.opacity(0.28) : Color.clear)
+            .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed ? 0.9 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
 struct DangerButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -900,8 +959,11 @@ struct DangerButtonStyle: ButtonStyle {
             .tracking(1.1)
             .frame(maxWidth: .infinity)
             .frame(height: 38)
-            .background(configuration.isPressed ? Theme.pink.opacity(0.8) : Theme.pink)
-            .foregroundStyle(.white)
+            .background(configuration.isPressed ? Color.white : Theme.pink)
+            .foregroundStyle(configuration.isPressed ? Theme.pink : Color.white)
+            .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 
@@ -912,9 +974,12 @@ struct OutlineButtonStyle: ButtonStyle {
             .tracking(1.2)
             .frame(maxWidth: .infinity)
             .frame(height: 38)
-            .background(configuration.isPressed ? Color.white.opacity(0.08) : Color.clear)
+            .background(configuration.isPressed ? Color.white : Color.clear)
             .overlay(Rectangle().stroke(Color.white.opacity(0.85), lineWidth: 1))
-            .foregroundStyle(.white)
+            .foregroundStyle(configuration.isPressed ? Color.black : Color.white)
+            .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 
@@ -926,8 +991,11 @@ struct FillButtonStyle: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, 12)
             .frame(height: 38)
-            .background(configuration.isPressed ? Color.white.opacity(0.85) : Color.white)
-            .foregroundStyle(.black)
+            .background(configuration.isPressed ? Theme.pink : Color.white)
+            .foregroundStyle(configuration.isPressed ? Color.white : Color.black)
+            .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 
@@ -938,8 +1006,12 @@ struct CompactOutlineStyle: ButtonStyle {
             .tracking(0.8)
             .padding(.horizontal, 10)
             .frame(height: 30)
+            .background(configuration.isPressed ? Color.white : Color.clear)
             .overlay(Rectangle().stroke(Color.white.opacity(0.8), lineWidth: 1))
-            .foregroundStyle(.white)
+            .foregroundStyle(configuration.isPressed ? Color.black : Color.white)
+            .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 

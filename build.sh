@@ -18,5 +18,5 @@ cp Resources/icons/*.png "$APP/Contents/Resources/icons/"
 xcrun swiftc -parse-as-library -O -target "$TARGET" -sdk "$SDK" \
   -framework SwiftUI -framework AppKit \
   -o "$APP/Contents/MacOS/Launcher" \
-  Sources/Catalog.swift Sources/Library.swift Sources/LauncherApp.swift Sources/SelfUpdate.swift
+  Sources/Catalog.swift Sources/Library.swift Sources/LauncherApp.swift Sources/SelfUpdate.swift Sources/CursorFeed.swift
 echo "hotovo: $APP"

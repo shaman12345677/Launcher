@@ -106,6 +106,17 @@ struct CatalogApp: Identifiable, Sendable {
             shots: ["pozadi"]
         ),
         CatalogApp(
+            id: "cz.samek.tiskarny",
+            name: "Tiskárny",
+            repo: "shaman12345677/Tiskarny",
+            storeURL: nil,
+            appStore: false,
+            subtitle: "Stav síťových tiskáren",
+            summary: "Jen pro Windows. Služba hlídá, jestli tiskárna tiskne, jakou hlásí chybu a kolik zbývá toneru.",
+            story: "Běží jako služba na Windows Serveru a v prohlížeči ukáže síťové tiskárny. Stav bere přes SNMP, takže vidí tisk, chybu i toner u běžných strojů, když mají SNMP zapnuté.\n\nKdyž se stav zhorší, zapíše událost a může poslat e-mail. Měsíční report spočítá vytištěné strany. Služba si sama hlídá novou verzi na GitHubu.\n\nNa tomto Macu se nenainstaluje. K serveru se dá připojit i z iPhonu, ta aplikace v App Storu není.",
+            shots: []
+        ),
+        CatalogApp(
             id: "com.mp3joiner.app",
             name: "MP3Joiner",
             repo: "shaman12345677/MP3Joiner",

@@ -55,6 +55,8 @@ final class Library {
 
     var rows: [Row] = CatalogApp.all.map { Row(app: $0) }
     var checking = false
+    var installingAll = false
+    var cursor: CursorState = .idle
     var query = ""
     var layout: LayoutMode = .grid
     var sort: SortMode = .nameAsc
@@ -265,8 +267,60 @@ final class Library {
         rows[index].busy = false
     }
 
+    func checkCursor() async {
+        if case .working = cursor { return }
+        do {
+            let remote = try await CursorFeed.latest()
+            if let installed = CursorFeed.installedVersion(),
+               VersionCompare.compare(installed, remote.version) != .orderedAscending {
+                cursor = .current(installed)
+            } else {
+                cursor = .offer(version: remote.version, url: remote.url, installed: CursorFeed.installedVersion() != nil)
+            }
+        } catch {
+            cursor = .failed(error.localizedDescription)
+        }
+    }
+
+    func installCursor() async {
+        guard case .offer(let version, let url, let installed) = cursor else { return }
+        if installed, CursorFeed.isRunning() {
+            let alert = NSAlert()
+            alert.messageText = "Aktualizovat Cursor"
+            alert.informativeText = "Cursor se zavře, nainstaluje se verze \(version) a pak se znovu otevře."
+            alert.addButton(withTitle: "Aktualizovat")
+            alert.addButton(withTitle: "Později")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        cursor = .working("STAHUJI…")
+        do {
+            try await Installer.install(asset: url, destinationName: "Cursor.app", extraHosts: ["downloads.cursor.com"]) { written, expected in
+                Task { @MainActor in
+                    guard case .working = self.cursor else { return }
+                    guard expected > 0 else {
+                        self.cursor = .working("STAHUJI…")
+                        return
+                    }
+                    let percent = Int((Double(written) / Double(expected) * 100).rounded())
+                    self.cursor = .working("STAHUJI \(percent) %")
+                }
+            }
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Cursor.app"))
+            cursor = .current(version)
+        } catch {
+            cursor = .failed(error.localizedDescription)
+        }
+    }
+
     func installUpdates() async {
         let ids = rows.filter(\.updateAvailable).map(\.id)
+        guard !ids.isEmpty, !installingAll else { return }
+        installingAll = true
+        defer { installingAll = false }
+        for id in ids {
+            guard let index = rows.firstIndex(where: { $0.id == id }) else { continue }
+            rows[index].message = "Čeká na aktualizaci…"
+        }
         for id in ids {
             guard let row = rows.first(where: { $0.id == id }) else { continue }
             await install(row)
@@ -438,9 +492,19 @@ enum GitHub {
 }
 
 enum Installer {
-    static func install(asset: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
-        guard asset.host == "github.com" || asset.host == "release-assets.githubusercontent.com" || asset.host?.hasSuffix("github.com") == true else {
-            throw InstallError.message("Odkaz ke stažení není z GitHubu.")
+    static func install(
+        asset: URL,
+        destinationName: String? = nil,
+        extraHosts: Set<String> = [],
+        progress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws {
+        let host = asset.host?.lowercased() ?? ""
+        let allowed = host == "github.com"
+            || host == "release-assets.githubusercontent.com"
+            || host.hasSuffix(".github.com")
+            || extraHosts.contains(host)
+        guard allowed else {
+            throw InstallError.message("Odkaz ke stažení není z povoleného zdroje.")
         }
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
@@ -462,7 +526,7 @@ enum Installer {
         }
 
         let destination = URL(fileURLWithPath: "/Applications", isDirectory: true)
-            .appendingPathComponent(appURL.lastPathComponent)
+            .appendingPathComponent(destinationName ?? appURL.lastPathComponent)
         if let running = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleURL?.resolvingSymlinksInPath().path == destination.resolvingSymlinksInPath().path
         }) {
