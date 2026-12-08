@@ -44,7 +44,7 @@ struct LauncherApp: App {
                 .containerBackground(Theme.bg, for: .window)
                 .task {
                     try? await Task.sleep(for: .seconds(4))
-                    SelfUpdate.check(interactive: false)
+                    library.checkLauncherUpdate(interactive: false)
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -52,7 +52,7 @@ struct LauncherApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Zkontrolovat aktualizace...") {
-                    SelfUpdate.check(interactive: true)
+                    library.checkLauncherUpdate(interactive: true)
                 }
                 .keyboardShortcut("u", modifiers: .command)
             }
@@ -100,6 +100,7 @@ struct ContentView: View {
             Text("SEZNAM APLIKACÍ")
                 .font(.system(size: 20, weight: .black))
                 .tracking(1.4)
+            launcherUpdateControl
             Spacer()
             Button {
                 library.showSettings = false
@@ -128,6 +129,23 @@ struct ContentView: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         .foregroundStyle(Theme.text)
+    }
+
+    @ViewBuilder
+    private var launcherUpdateControl: some View {
+        if let progress = library.launcherProgress {
+            Button(progress) {}
+                .buttonStyle(CompactOutlineStyle())
+                .fixedSize()
+                .disabled(true)
+        } else if let offer = library.launcherOffer {
+            Button("STÁHNOUT \(offer.version)") {
+                library.installLauncherUpdate()
+            }
+            .buttonStyle(CompactOutlineStyle())
+            .fixedSize()
+            .help("Verze \(offer.version)")
+        }
     }
 
     @ViewBuilder
@@ -1003,7 +1021,7 @@ struct SettingsOverlay: View {
                                 .font(.system(size: 13))
                                 .foregroundStyle(Theme.muted)
                             Button("ZKONTROLOVAT AKTUALIZACI LAUNCHERU") {
-                                SelfUpdate.check(interactive: true)
+                                library.checkLauncherUpdate(interactive: true)
                             }
                             .buttonStyle(OutlineButtonStyle())
                         }

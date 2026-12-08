@@ -127,6 +127,17 @@ struct CatalogApp: Identifiable, Sendable {
             story: "Spojí několik MP3 do jedné stopy. Soubory se přetáhnou do okna a vybere se, jak se mají slepit.\n\nSpojit kopírováním jen naváže data za sebe, bez přepracování zvuku. Spojit a překódovat je složí znovu přes ffmpeg do jedné stopy v 128 kb/s, když původní soubory nemají stejný formát.",
             shots: ["mp3"]
         ),
+        CatalogApp(
+            id: "cz.samekt.mail-barvy-radku",
+            name: "Mail barvy řádku",
+            repo: "shaman12345677/mail-barvy-radku",
+            storeURL: nil,
+            appStore: false,
+            subtitle: "Barva řádku podle vlajky v Mailu",
+            summary: "V řádku nabídek podbarví zprávu v Mailu podle barvy vlajky.",
+            story: "Sedí v řádku nabídek a obarví vybranou zprávu v Mailu podle barvy vlajky. Když vlajku sundáš, barvu smaže.\n\nVybranou zprávu kontroluje každé 2 sekundy, celou příchozí poštu jednou za minutu. Mail kvůli tomu nespouští. Sama se spustí, když Mail otevřeš, a skončí, když ho zavřeš.\n\nV nabídce vlajky jde ikonu v horní liště schovat, hlídání pozastavit a aplikaci ukončit. Novou verzi si bere z veřejného vydání na GitHubu.",
+            shots: []
+        ),
     ]
 }
 

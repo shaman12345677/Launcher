@@ -73,6 +73,8 @@ final class Library {
     var hiddenIDs: Set<String> = []
     var pinnedIDs: Set<String> = []
     var checkOnLaunch = true
+    var launcherOffer: (version: String, asset: URL)?
+    var launcherProgress: String?
     var appearance = "system"
     var systemIsDark = Library.systemIsDarkNow()
     private var opens: [String: Int] = [:]
@@ -115,6 +117,36 @@ final class Library {
         case "light": false
         case "dark": true
         default: systemIsDark
+        }
+    }
+
+    func checkLauncherUpdate(interactive: Bool) {
+        SelfUpdate.lookForUpdate(interactive: interactive) { offer in
+            self.launcherOffer = offer
+        }
+    }
+
+    func installLauncherUpdate() {
+        guard launcherProgress == nil, let offer = launcherOffer else { return }
+        launcherProgress = "STAHUJI…"
+        let asset = offer.asset
+        Task {
+            do {
+                try await SelfUpdate.install(asset) { written, expected in
+                    Task { @MainActor in
+                        guard self.launcherProgress != nil else { return }
+                        guard expected > 0 else {
+                            self.launcherProgress = "STAHUJI…"
+                            return
+                        }
+                        let percent = Int((Double(written) / Double(expected) * 100).rounded())
+                        self.launcherProgress = "STAHUJI \(percent) %"
+                    }
+                }
+            } catch {
+                self.launcherProgress = nil
+                SelfUpdate.reportFailure(error.localizedDescription)
+            }
         }
     }
 
@@ -287,13 +319,13 @@ final class Library {
     }
 
     func iconImage(for row: Row) -> NSImage? {
-        if let url = row.installed?.url {
+        if let image = AppIcons.bundled(row.id) {
+            return image
+        }
+        if let url = row.installed?.url ?? trashedCopy(of: row.id) {
             return NSWorkspace.shared.icon(forFile: url.path)
         }
-        if let url = trashedCopy(of: row.id) {
-            return NSWorkspace.shared.icon(forFile: url.path)
-        }
-        return AppIcons.cached(row.id) ?? AppIcons.bundled(row.id)
+        return AppIcons.cached(row.id)
     }
 
     func open(_ row: Row) {
@@ -669,7 +701,7 @@ enum Installer {
     }
 }
 
-private final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let onProgress: @Sendable (Int64, Int64) -> Void
     private let destination: URL
     private var continuation: CheckedContinuation<Void, Error>?

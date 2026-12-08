@@ -10,7 +10,7 @@ enum SelfUpdate {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
-    static func check(interactive: Bool) {
+    static func lookForUpdate(interactive: Bool, offer: @escaping @MainActor ((version: String, asset: URL)?) -> Void) {
         guard !busy else { return }
         busy = true
         Task {
@@ -21,22 +21,13 @@ enum SelfUpdate {
                 guard let assetURL = release.assetURL,
                       VersionCompare.compare(currentVersion(), release.tag) == .orderedAscending
                 else {
+                    offer(nil)
                     if interactive {
                         alert(title: "Aktualizace", text: "Máš nejnovější verzi \(currentVersion()).")
                     }
                     return
                 }
-                let install = confirm(
-                    title: "Dostupná aktualizace",
-                    text: "Je dostupná verze \(release.tag). Stáhnout a nainstalovat?"
-                )
-                if install {
-                    do {
-                        try await apply(assetURL)
-                    } catch {
-                        alert(title: "Chyba aktualizace", text: error.localizedDescription)
-                    }
-                }
+                offer((pretty(release.tag), assetURL))
             case .none, .unavailable:
                 if interactive {
                     alert(title: "Aktualizace", text: "Aktualizaci se nepodařilo zkontrolovat.")
@@ -45,21 +36,25 @@ enum SelfUpdate {
         }
     }
 
-    private static func apply(_ asset: URL) async throws {
-        var request = URLRequest(url: asset)
-        request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
-        let (file, response) = try await URLSession.shared.download(for: request)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200 else { throw UpdateFailure.message("Stažení selhalo (\(code)).") }
-
+    static func install(_ asset: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("seznam-aplikaci-update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         let package = work.appendingPathComponent(asset.lastPathComponent)
-        try FileManager.default.moveItem(at: file, to: package)
+        try await DownloadProgress.save(asset, to: package, progress: progress)
         let source = try unpackedApp(package, work: work)
         try launchReplacer(source: source, target: Bundle.main.bundleURL)
         NSApp.terminate(nil)
+    }
+
+    static func reportFailure(_ text: String) {
+        alert(title: "Chyba aktualizace", text: text)
+    }
+
+    private static func pretty(_ tag: String) -> String {
+        var text = tag
+        if text.first?.lowercased() == "v" { text.removeFirst() }
+        return text
     }
 
     private static func unpackedApp(_ package: URL, work: URL) throws -> URL {
@@ -146,14 +141,6 @@ enum SelfUpdate {
         alert.runModal()
     }
 
-    private static func confirm(title: String, text: String) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = text
-        alert.addButton(withTitle: "Stáhnout")
-        alert.addButton(withTitle: "Později")
-        return alert.runModal() == .alertFirstButtonReturn
-    }
 }
 
 private enum UpdateFailure: LocalizedError {
