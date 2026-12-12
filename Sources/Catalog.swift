@@ -152,13 +152,15 @@ struct RemoteRelease: Sendable {
     let tag: String
     let assetName: String?
     let assetURL: URL?
+    let assetSHA512: String?
     let windowsOnly: Bool
     let published: Date?
 }
 
 enum ReleaseLookup: Sendable {
     case none
-    case unavailable
+    /// GitHub API selhalo / rate limit / decode — `reason` pro UI.
+    case unavailable(reason: String)
     case release(RemoteRelease)
 }
 
@@ -224,8 +226,15 @@ enum MacAsset {
         if lower.hasSuffix(".dmg") { score += 20 }
         if lower.hasSuffix(".zip") { score += 10 }
         if lower.contains("macos") || lower.contains("mac") || lower.contains("darwin") { score += 8 }
-        if lower.contains("arm64") { score += 4 }
+        #if arch(arm64)
+        if lower.contains("arm64") || lower.contains("aarch64") { score += 6 }
+        if lower.contains("x64") || lower.contains("x86_64") || lower.contains("intel") { score -= 6 }
+        #else
+        if lower.contains("x64") || lower.contains("x86_64") || lower.contains("intel") { score += 6 }
+        if lower.contains("arm64") || lower.contains("aarch64") { score -= 6 }
+        #endif
         if lower.contains("notarized") { score += 3 }
+        if lower.contains("universal") { score += 2 }
         if lower.contains("professional") { score -= 5 }
         if lower.contains("win") { score -= 50 }
         return score

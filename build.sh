@@ -18,5 +18,31 @@ cp Resources/icons/*.png "$APP/Contents/Resources/icons/"
 xcrun swiftc -parse-as-library -O -target "$TARGET" -sdk "$SDK" \
   -framework SwiftUI -framework AppKit \
   -o "$APP/Contents/MacOS/Launcher" \
-  Sources/Catalog.swift Sources/Library.swift Sources/LauncherApp.swift Sources/SelfUpdate.swift Sources/CursorFeed.swift
+  Sources/Catalog.swift \
+  Sources/Library.swift \
+  Sources/LauncherApp.swift \
+  Sources/SelfUpdate.swift \
+  Sources/CursorFeed.swift \
+  Sources/DownloadSecurity.swift
+
+# Hardened runtime + entitlements: nastav CODESIGN_IDENTITY (Developer ID Application: …).
+# Notarizace: NOTARY_PROFILE = jméno profilu z `xcrun notarytool store-credentials`.
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp \
+    --entitlements Launcher.entitlements \
+    --sign "$CODESIGN_IDENTITY" \
+    "$APP"
+  codesign --verify --deep --strict "$APP"
+  echo "podepsáno: $CODESIGN_IDENTITY (hardened runtime)"
+  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    ZIP="${APP%.app}-submit.zip"
+    /usr/bin/ditto -c -k --keepParent "$APP" "$ZIP"
+    xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$APP"
+    rm -f "$ZIP"
+    echo "notarizováno"
+  fi
+else
+  echo "varování: CODESIGN_IDENTITY není nastavené — app není podepsaná (hardened runtime se neaplikuje)" >&2
+fi
 echo "hotovo: $APP"
