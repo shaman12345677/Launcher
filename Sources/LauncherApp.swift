@@ -543,13 +543,7 @@ struct AppCard: View {
 
     @ViewBuilder
     private var statusPill: some View {
-        let title: String = {
-            if row.app.storeURL != nil { return "APP STORE" }
-            if case .release(let remote) = row.lookup, remote.windowsOnly { return "JEN WINDOWS" }
-            if row.canInstall { return "K DISPOZICI K INSTALACI" }
-            if library.trashedCopy(of: row.app.id) != nil { return "JE V KOŠI" }
-            return "BEZ VEŘEJNÉHO RELEASE"
-        }()
+        let title = row.releaseStatusText(trashed: library.trashedCopy(of: row.app.id) != nil)
         Text(title)
             .font(.system(size: 10, weight: .bold, design: .monospaced))
             .tracking(0.6)
@@ -581,7 +575,10 @@ struct AppCard: View {
         if row.canInstall {
             return "Přesunout do Koše? Než ho vysypeš, jde ji vrátit."
         }
-        return "Veřejný balíček pro macOS není. Po vysypání Koše ji launcher znovu nestáhne."
+        if case .release(let remote) = row.lookup, remote.assetURL != nil {
+            return "Přesunout do Koše? Než ho vysypeš, jde ji vrátit. Nový macOS balíček jde zase stáhnout z GitHubu."
+        }
+        return "Veřejný balíček pro macOS teď není k dispozici. Po vysypání Koše ji launcher znovu nestáhne."
     }
 
     private var icon: some View {
@@ -638,7 +635,7 @@ struct TableLine: View {
                 .font(Theme.label)
                 .foregroundStyle(Theme.pink)
                 .frame(width: 72, alignment: .leading)
-            Text(row.message ?? status)
+            Text(row.message ?? row.releaseStatusShort(trashed: library.trashedCopy(of: row.app.id) != nil))
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.muted)
                 .lineLimit(2)
@@ -682,14 +679,6 @@ struct TableLine: View {
         return "—"
     }
 
-    private var status: String {
-        if row.app.storeURL != nil, row.installed == nil { return "App Store" }
-        if row.updateAvailable { return "je novější verze" }
-        if row.installed != nil { return "nainstalováno" }
-        if case .release(let remote) = row.lookup, remote.windowsOnly { return "jen Windows" }
-        if row.canInstall { return "k dispozici" }
-        return "bez release"
-    }
 }
 
 struct DetailOverlay: View {
@@ -878,7 +867,10 @@ struct DetailOverlay: View {
         if row.canInstall {
             return "Aplikace se přesune do Koše. Když právě běží, launcher ji předtím zavře. Než Koš vysypeš, jde ji vrátit."
         }
-        return "Veřejný instalační balíček pro macOS není, launcher ji po smazání znovu nestáhne. Dokud je v Koši, jde ji vrátit. Když právě běží, launcher ji předtím zavře."
+        if case .release(let remote) = row.lookup, remote.assetURL != nil {
+            return "Aplikace se přesune do Koše. Když právě běží, launcher ji předtím zavře. Než Koš vysypeš, jde ji vrátit. Z GitHubu jde znovu stáhnout."
+        }
+        return "Veřejný instalační balíček pro macOS teď není k dispozici, launcher ji po smazání znovu nestáhne. Dokud je v Koši, jde ji vrátit. Když právě běží, launcher ji předtím zavře."
     }
 
     private func fact(_ label: String, _ value: String) -> some View {

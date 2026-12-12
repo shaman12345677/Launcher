@@ -39,6 +39,42 @@ final class Library {
             if case .release(let remote) = lookup { return remote.tag }
             return nil
         }
+
+        /// Text stavu release pro UI (nesmí lhát „bez release“, když GitHub release existuje).
+        func releaseStatusText(trashed: Bool) -> String {
+            if app.storeURL != nil { return "APP STORE" }
+            if case .release(let remote) = lookup, remote.windowsOnly {
+                return "JEN WINDOWS"
+            }
+            if canInstall { return "K DISPOZICI K INSTALACI" }
+            if installed != nil { return "NAINSTALOVÁNO" }
+            if trashed { return "JE V KOŠI" }
+            switch lookup {
+            case .unavailable:
+                return "GITHUB NEDOSTUPNÝ"
+            case .none:
+                return "NEZKONTROLOVÁNO"
+            case .release(let remote):
+                if remote.assetURL == nil { return "BEZ MACOS BALÍČKU" }
+                return "BEZ VEŘEJNÉHO RELEASE"
+            }
+        }
+
+        func releaseStatusShort(trashed: Bool = false) -> String {
+            if app.storeURL != nil, installed == nil { return "App Store" }
+            if updateAvailable { return "je novější verze" }
+            if installed != nil { return "nainstalováno" }
+            if case .release(let remote) = lookup, remote.windowsOnly { return "jen Windows" }
+            if canInstall { return "k dispozici" }
+            if trashed { return "je v Koši" }
+            switch lookup {
+            case .unavailable: return "GitHub nedostupný"
+            case .none: return "nezkontrolováno"
+            case .release(let remote):
+                if remote.assetURL == nil { return "bez macOS balíčku" }
+                return "bez release"
+            }
+        }
     }
 
     enum LayoutMode: String {
@@ -461,10 +497,24 @@ final class Library {
     }
 
     func install(_ row: Row) async {
-        guard let index = rows.firstIndex(where: { $0.id == row.id }),
-              case .release(let remote) = rows[index].lookup,
-              let assetURL = remote.assetURL
-        else { return }
+        guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return }
+        guard case .release(let remote) = rows[index].lookup else {
+            switch rows[index].lookup {
+            case .unavailable:
+                rows[index].message = "GitHub release se nepodařilo načíst. Zkus znovu zkontrolovat aktualizace."
+            case .none:
+                rows[index].message = "Nejdřív zkontroluj aktualizace (ikonou obnovení)."
+            case .release:
+                break
+            }
+            return
+        }
+        guard let assetURL = remote.assetURL else {
+            rows[index].message = remote.windowsOnly
+                ? "Veřejný release je jen pro Windows."
+                : "Veřejný release nemá macOS balíček (.dmg/.zip)."
+            return
+        }
         rows[index].busy = true
         rows[index].progress = 0
         rows[index].message = "Stahuji \(remote.assetName ?? "balíček")…"
