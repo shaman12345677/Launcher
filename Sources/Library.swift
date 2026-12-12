@@ -60,6 +60,11 @@ final class Library {
             }
         }
 
+        var lookupDetailMessage: String? {
+            if case .unavailable(let reason) = lookup { return reason }
+            return nil
+        }
+
         func releaseStatusShort(trashed: Bool = false) -> String {
             if app.storeURL != nil, installed == nil { return "App Store" }
             if updateAvailable { return "je novější verze" }
@@ -359,6 +364,17 @@ final class Library {
             for await (id, lookup) in group {
                 guard let index = rows.firstIndex(where: { $0.app.id == id }) else { continue }
                 rows[index].lookup = lookup
+                if case .unavailable(let reason) = lookup, rows[index].installed == nil {
+                    rows[index].message = reason
+                } else if rows[index].canInstall || rows[index].installed != nil {
+                    if let message = rows[index].message,
+                       message.contains("GitHub")
+                        || message.contains("release")
+                        || message.contains("aktualizace")
+                        || message.contains("Síťová") {
+                        rows[index].message = nil
+                    }
+                }
             }
         }
         lastChecked = Date()
@@ -500,8 +516,8 @@ final class Library {
         guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return }
         guard case .release(let remote) = rows[index].lookup else {
             switch rows[index].lookup {
-            case .unavailable:
-                rows[index].message = "GitHub release se nepodařilo načíst. Zkus znovu zkontrolovat aktualizace."
+            case .unavailable(let reason):
+                rows[index].message = reason
             case .none:
                 rows[index].message = "Nejdřív zkontroluj aktualizace (ikonou obnovení)."
             case .release:
@@ -597,19 +613,27 @@ final class Library {
 enum GitHub {
     struct Release: Decodable {
         let tagName: String
+        let draft: Bool?
+        let prerelease: Bool?
         let publishedAt: String?
         let assets: [Asset]
 
         enum CodingKeys: String, CodingKey {
             case tagName = "tag_name"
+            case draft
+            case prerelease
             case publishedAt = "published_at"
             case assets
+        }
+
+        var isPublicStable: Bool {
+            draft != true && prerelease != true
         }
     }
 
     struct Asset: Decodable {
         let name: String
-        let browserDownloadURL: String
+        let browserDownloadURL: String?
 
         enum CodingKeys: String, CodingKey {
             case name
@@ -618,58 +642,126 @@ enum GitHub {
     }
 
     static func latest(repo: String) async -> ReleaseLookup {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
-            return .unavailable
-        }
-        var request = URLRequest(url: url)
-        request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return .unavailable }
-            if http.statusCode == 404 { return .unavailable }
-            guard http.statusCode == 200 else { return .unavailable }
-            let release = try JSONDecoder().decode(Release.self, from: data)
-            let published = Self.date(from: release.publishedAt)
-            let pairs = release.assets.map { ($0.name, $0.browserDownloadURL) }
-            if let picked = MacAsset.pick(from: pairs), let assetURL = URL(string: picked.url) {
-                let meta = await packageMeta(in: release, assetName: picked.name)
-                return .release(RemoteRelease(
-                    tag: meta.version,
-                    assetName: picked.name,
-                    assetURL: assetURL,
-                    assetSHA512: meta.sha512,
-                    windowsOnly: false,
-                    published: published
-                ))
+        var lastReason = "GitHub release se nepodařilo načíst."
+        for attempt in 1...3 {
+            let result = await fetchLatest(repo: repo)
+            switch result {
+            case .release:
+                return result
+            case .unavailable(let reason):
+                lastReason = reason
+                if attempt < 3 {
+                    try? await Task.sleep(for: .milliseconds(250 * attempt))
+                }
+            case .none:
+                break
             }
+        }
+        // Fallback: seznam posledních releasů (když /latest selže např. race po publikaci).
+        if case .release(let release) = await fetchFromList(repo: repo) {
+            return .release(release)
+        }
+        return .unavailable(reason: lastReason)
+    }
+
+    private static func fetchLatest(repo: String) async -> ReleaseLookup {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
+            return .unavailable(reason: "Neplatná adresa repozitáře \(repo).")
+        }
+        do {
+            let (data, http) = try await get(url)
+            if http.statusCode == 404 {
+                return await fetchFromList(repo: repo)
+            }
+            if http.statusCode == 403 || http.statusCode == 429 {
+                return .unavailable(reason: "GitHub rate limit (\(http.statusCode)). Zkus za chvíli znovu.")
+            }
+            guard http.statusCode == 200 else {
+                return .unavailable(reason: "GitHub odpověděl \(http.statusCode) pro \(repo).")
+            }
+            let release = try JSONDecoder().decode(Release.self, from: data)
+            return await remote(from: release)
+        } catch let error as DecodingError {
+            return .unavailable(reason: "Nepodařilo se přečíst release \(repo): \(error.brief).")
+        } catch {
+            return .unavailable(reason: "Síťová chyba u \(repo): \(error.localizedDescription)")
+        }
+    }
+
+    private static func fetchFromList(repo: String) async -> ReleaseLookup {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=10") else {
+            return .unavailable(reason: "Neplatná adresa repozitáře \(repo).")
+        }
+        do {
+            let (data, http) = try await get(url)
+            guard http.statusCode == 200 else {
+                return .unavailable(reason: "GitHub list \(http.statusCode) pro \(repo).")
+            }
+            let releases = try JSONDecoder().decode([Release].self, from: data)
+            guard let release = releases.first(where: \.isPublicStable) ?? releases.first else {
+                return .unavailable(reason: "V \(repo) není žádný veřejný release.")
+            }
+            return await remote(from: release)
+        } catch {
+            return .unavailable(reason: "Seznam releasů \(repo) selhal: \(error.localizedDescription)")
+        }
+    }
+
+    private static func remote(from release: Release) async -> ReleaseLookup {
+        let published = Self.date(from: release.publishedAt)
+        let pairs = release.assets.compactMap { asset -> (name: String, url: String)? in
+            guard let url = asset.browserDownloadURL else { return nil }
+            return (asset.name, url)
+        }
+        if let picked = MacAsset.pick(from: pairs), let assetURL = URL(string: picked.url) {
+            let meta = await packageMeta(in: release, assetName: picked.name)
             return .release(RemoteRelease(
-                tag: release.tagName,
-                assetName: nil,
-                assetURL: nil,
-                assetSHA512: nil,
-                windowsOnly: MacAsset.windowsOnly(release.assets.map(\.name)),
+                tag: meta.version,
+                assetName: picked.name,
+                assetURL: assetURL,
+                assetSHA512: meta.sha512,
+                windowsOnly: false,
                 published: published
             ))
-        } catch {
-            return .unavailable
         }
+        return .release(RemoteRelease(
+            tag: release.tagName,
+            assetName: nil,
+            assetURL: nil,
+            assetSHA512: nil,
+            windowsOnly: MacAsset.windowsOnly(release.assets.map(\.name)),
+            published: published
+        ))
+    }
+
+    private static func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, http)
     }
 
     private static func packageMeta(in release: Release, assetName: String) async -> (version: String, sha512: String?) {
         if let yml = release.assets.first(where: { $0.name == "latest-mac.yml" }),
-           let url = URL(string: yml.browserDownloadURL),
+           let raw = yml.browserDownloadURL,
+           let url = URL(string: raw),
            DownloadSecurity.isAllowedDownloadURL(url) {
-            var request = URLRequest(url: url)
-            request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               (response as? HTTPURLResponse)?.statusCode == 200,
-               let text = String(data: data, encoding: .utf8) {
-                let version = MacAsset.version(inYml: text)
-                    ?? MacAsset.version(in: assetName)
-                    ?? release.tagName
-                let sha = DownloadSecurity.sha512Base64(fromYml: text, assetName: assetName)
-                return (version, sha)
+            do {
+                let (data, http) = try await get(url)
+                if http.statusCode == 200, let text = String(data: data, encoding: .utf8) {
+                    let version = MacAsset.version(inYml: text)
+                        ?? MacAsset.version(in: assetName)
+                        ?? release.tagName
+                    let sha = DownloadSecurity.sha512Base64(fromYml: text, assetName: assetName)
+                    return (version, sha)
+                }
+            } catch {
+                // Manifest je volitelný — stačí tag / jméno assetu.
             }
         }
         if let version = MacAsset.version(in: assetName) { return (version, nil) }
@@ -683,6 +775,18 @@ enum GitHub {
         if let date = formatter.date(from: raw) { return date }
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: raw)
+    }
+}
+
+private extension DecodingError {
+    var brief: String {
+        switch self {
+        case .keyNotFound(let key, _): return "chybí \(key.stringValue)"
+        case .typeMismatch(_, let ctx): return "špatný typ u \(ctx.codingPath.map(\.stringValue).joined(separator: "."))"
+        case .valueNotFound(_, let ctx): return "null u \(ctx.codingPath.map(\.stringValue).joined(separator: "."))"
+        case .dataCorrupted: return "poškozená data"
+        @unknown default: return "decode"
+        }
     }
 }
 

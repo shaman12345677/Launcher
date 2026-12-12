@@ -159,7 +159,8 @@ struct RemoteRelease: Sendable {
 
 enum ReleaseLookup: Sendable {
     case none
-    case unavailable
+    /// GitHub API selhalo / rate limit / decode — `reason` pro UI.
+    case unavailable(reason: String)
     case release(RemoteRelease)
 }
 

@@ -33,9 +33,13 @@ enum SelfUpdate {
                     return
                 }
                 offer((pretty(release.tag), assetURL, release.assetSHA512))
-            case .none, .unavailable:
+            case .none:
                 if interactive {
                     alert(title: "Aktualizace", text: "Aktualizaci se nepodařilo zkontrolovat.")
+                }
+            case .unavailable(let reason):
+                if interactive {
+                    alert(title: "Aktualizace", text: reason)
                 }
             }
         }
