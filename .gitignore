@@ -1,2 +1,17 @@
 Aplikace.app/
 .DS_Store
+
+# Secrets / notarizace / podpisy — nikdy do gitu
+.env
+.env.*
+*.p8
+*.p12
+*.pem
+*.key
+*.cer
+*.cert
+AuthKey_*.p8
+notary-*.json
+secrets/
+credentials/
+*.mobileprovision

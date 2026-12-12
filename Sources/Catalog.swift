@@ -152,6 +152,7 @@ struct RemoteRelease: Sendable {
     let tag: String
     let assetName: String?
     let assetURL: URL?
+    let assetSHA512: String?
     let windowsOnly: Bool
     let published: Date?
 }

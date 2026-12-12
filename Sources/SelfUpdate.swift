@@ -4,13 +4,17 @@ import Foundation
 @MainActor
 enum SelfUpdate {
     static let repo = "shaman12345677/Launcher"
+    static let bundleID = "cz.samekt.launcher"
     private static var busy = false
 
     static func currentVersion() -> String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
-    static func lookForUpdate(interactive: Bool, offer: @escaping @MainActor ((version: String, asset: URL)?) -> Void) {
+    static func lookForUpdate(
+        interactive: Bool,
+        offer: @escaping @MainActor ((version: String, asset: URL, sha512: String?)?) -> Void
+    ) {
         guard !busy else { return }
         busy = true
         Task {
@@ -19,6 +23,7 @@ enum SelfUpdate {
             switch lookup {
             case .release(let release):
                 guard let assetURL = release.assetURL,
+                      DownloadSecurity.isAllowedDownloadURL(assetURL),
                       VersionCompare.compare(currentVersion(), release.tag) == .orderedAscending
                 else {
                     offer(nil)
@@ -27,7 +32,7 @@ enum SelfUpdate {
                     }
                     return
                 }
-                offer((pretty(release.tag), assetURL))
+                offer((pretty(release.tag), assetURL, release.assetSHA512))
             case .none, .unavailable:
                 if interactive {
                     alert(title: "Aktualizace", text: "Aktualizaci se nepodařilo zkontrolovat.")
@@ -36,14 +41,31 @@ enum SelfUpdate {
         }
     }
 
-    static func install(_ asset: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
+    static func install(
+        _ asset: URL,
+        sha512: String? = nil,
+        progress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws {
+        try DownloadSecurity.requireAllowedDownloadURL(asset)
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("seznam-aplikaci-update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        let package = work.appendingPathComponent(asset.lastPathComponent)
+        let package = work.appendingPathComponent(try DownloadSecurity.safePackageFileName(from: asset))
         try await DownloadProgress.save(asset, to: package, progress: progress)
+        if let sha512 {
+            try DownloadSecurity.requireSHA512(of: package, expectedBase64: sha512)
+        }
+
         let source = try unpackedApp(package, work: work)
-        try launchReplacer(source: source, target: Bundle.main.bundleURL)
+        try DownloadSecurity.requireBundleID(source, expected: bundleID)
+        let currentTeam = DownloadSecurity.teamIdentifier(of: Bundle.main.bundleURL)
+        try DownloadSecurity.requireCodeSignature(source, expectedTeamID: currentTeam)
+
+        let target = Bundle.main.bundleURL.resolvingSymlinksInPath()
+        guard target.pathExtension == "app" else {
+            throw UpdateFailure.message("Cíl aktualizace není aplikace.")
+        }
+        try launchReplacer(source: source, target: target)
         NSApp.terminate(nil)
     }
 
@@ -62,29 +84,42 @@ enum SelfUpdate {
             let dest = work.appendingPathComponent("unzipped", isDirectory: true)
             try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
             try run("/usr/bin/ditto", ["-xk", package.path, dest.path])
-            guard let app = findApp(in: dest) else { throw UpdateFailure.message("V zipu není aplikace.") }
-            return app
+            try DownloadSecurity.assertSafeExtraction(root: dest)
+            return try findApp(in: dest, expectedBundleID: bundleID)
         }
         let mount = work.appendingPathComponent("mnt", isDirectory: true)
         try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
         try run("/usr/bin/hdiutil", ["attach", package.path, "-nobrowse", "-readonly", "-mountpoint", mount.path])
-        guard let app = findApp(in: mount) else { throw UpdateFailure.message("V balíčku není aplikace.") }
+        defer { _ = try? run("/usr/bin/hdiutil", ["detach", mount.path]) }
+        let app = try findApp(in: mount, expectedBundleID: bundleID)
         let copy = work.appendingPathComponent(app.lastPathComponent)
         try run("/usr/bin/ditto", [app.path, copy.path])
-        _ = try? run("/usr/bin/hdiutil", ["detach", mount.path])
         return copy
     }
 
-    private static func findApp(in directory: URL) -> URL? {
-        guard let items = try? FileManager.default.contentsOfDirectory(
+    private static func findApp(in directory: URL, expectedBundleID: String) throws -> URL {
+        guard let enumerator = FileManager.default.enumerator(
             at: directory,
-            includingPropertiesForKeys: nil
-        ) else { return nil }
-        if let app = items.first(where: { $0.pathExtension == "app" }) { return app }
-        for item in items {
-            if let nested = findApp(in: item) { return nested }
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            throw UpdateFailure.message("V balíčku není aplikace.")
         }
-        return nil
+        var matches: [(url: URL, depth: Int)] = []
+        for case let url as URL in enumerator {
+            guard url.pathExtension == "app" else { continue }
+            enumerator.skipDescendants()
+            guard let id = try? DownloadSecurity.readBundleID(at: url), id == expectedBundleID else { continue }
+            matches.append((url, url.pathComponents.count))
+        }
+        guard let best = matches.min(by: { $0.depth < $1.depth }) else {
+            throw UpdateFailure.message("V balíčku není launcher s očekávaným Bundle ID.")
+        }
+        let sameDepth = matches.filter { $0.depth == best.depth }
+        guard sameDepth.count == 1 else {
+            throw UpdateFailure.message("V balíčku je víc kopií launcheru.")
+        }
+        return best.url
     }
 
     private static func launchReplacer(source: URL, target: URL) throws {
@@ -92,6 +127,7 @@ enum SelfUpdate {
             .appendingPathComponent("seznam-aplikaci-update-\(UUID().uuidString).sh")
         let body = """
         #!/bin/bash
+        set -euo pipefail
         PID="$1"
         SRC="$2"
         DST="$3"
@@ -99,38 +135,34 @@ enum SelfUpdate {
           sleep 0.4
         done
         sleep 0.8
-        rm -rf "$DST"
-        ditto "$SRC" "$DST"
-        open "$DST"
+        rm -rf -- "$DST"
+        /usr/bin/ditto "$SRC" "$DST"
+        /usr/bin/open "$DST"
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let shell = Process()
-        shell.executableURL = URL(fileURLWithPath: "/bin/bash")
-        shell.arguments = [
-            "-c",
-            "nohup /bin/bash \"\(script.path)\" \(ProcessInfo.processInfo.processIdentifier) \"\(source.path)\" \"\(target.path)\" >/tmp/seznam-aplikaci-update.log 2>&1 &",
+
+        let logURL = URL(fileURLWithPath: "/tmp/seznam-aplikaci-update.log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let log = try FileHandle(forWritingTo: logURL)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
+        process.arguments = [
+            "/bin/bash",
+            script.path,
+            String(ProcessInfo.processInfo.processIdentifier),
+            source.path,
+            target.path,
         ]
-        try shell.run()
-        shell.waitUntilExit()
+        process.standardOutput = log
+        process.standardError = log
+        try process.run()
     }
 
     @discardableResult
     private static func run(_ launch: String, _ arguments: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: launch)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(data: data, encoding: .utf8) ?? ""
-        guard process.terminationStatus == 0 else {
-            throw UpdateFailure.message(output.isEmpty ? "Příkaz selhal." : output)
-        }
-        return output
+        try DownloadSecurity.runCapture(launch, arguments)
     }
 
     private static func alert(title: String, text: String) {

@@ -73,7 +73,7 @@ final class Library {
     var hiddenIDs: Set<String> = []
     var pinnedIDs: Set<String> = []
     var checkOnLaunch = true
-    var launcherOffer: (version: String, asset: URL)?
+    var launcherOffer: (version: String, asset: URL, sha512: String?)?
     var launcherProgress: String?
     var appearance = "system"
     var systemIsDark = Library.systemIsDarkNow()
@@ -130,9 +130,10 @@ final class Library {
         guard launcherProgress == nil, let offer = launcherOffer else { return }
         launcherProgress = "STAHUJI…"
         let asset = offer.asset
+        let sha512 = offer.sha512
         Task {
             do {
-                try await SelfUpdate.install(asset) { written, expected in
+                try await SelfUpdate.install(asset, sha512: sha512) { written, expected in
                     Task { @MainActor in
                         guard self.launcherProgress != nil else { return }
                         guard expected > 0 else {
@@ -279,9 +280,18 @@ final class Library {
         else { return }
         rows[index].busy = true
         rows[index].message = "Vracím z Koše…"
+        let trashRoot = FileManager.default.urls(for: .trashDirectory, in: .userDomainMask).first?
+            .resolvingSymlinksInPath().standardizedFileURL.path
+        let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
         let destination = URL(fileURLWithPath: "/Applications", isDirectory: true)
             .appendingPathComponent(row.app.name + ".app")
         do {
+            if let trashRoot {
+                guard sourcePath == trashRoot || sourcePath.hasPrefix(trashRoot + "/") else {
+                    throw InstallError.message("Cesta z Koše je mimo složku Koš.")
+                }
+            }
+            try DownloadSecurity.requireBundleID(source, expected: row.app.id)
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)
             }
@@ -403,7 +413,21 @@ final class Library {
         }
         cursor = .working("STAHUJI…")
         do {
-            try await Installer.install(asset: url, destinationName: "Cursor.app", extraHosts: ["downloads.cursor.com"]) { written, expected in
+            let cursorHosts: Set<String> = [
+                "downloads.cursor.com",
+                "download.todesktop.com",
+                "cdn.cursor.sh",
+                "cursor.com",
+            ]
+            try await Installer.install(
+                asset: url,
+                destinationName: "Cursor.app",
+                expectedBundleID: "com.todesktop.230313mzl4w4u92",
+                expectedTeamID: nil,
+                expectedSHA512: nil,
+                extraHosts: cursorHosts,
+                requireSignature: true
+            ) { written, expected in
                 Task { @MainActor in
                     guard case .working = self.cursor else { return }
                     guard expected > 0 else {
@@ -445,8 +469,14 @@ final class Library {
         rows[index].progress = 0
         rows[index].message = "Stahuji \(remote.assetName ?? "balíček")…"
         let rowID = row.id
+        let expectedTeamID = rows[index].installed.flatMap { DownloadSecurity.teamIdentifier(of: $0.url) }
         do {
-            try await Installer.install(asset: assetURL) { written, expected in
+            try await Installer.install(
+                asset: assetURL,
+                expectedBundleID: row.app.id,
+                expectedTeamID: expectedTeamID,
+                expectedSHA512: remote.assetSHA512
+            ) { written, expected in
                 Task { @MainActor in
                     guard let current = self.rows.firstIndex(where: { $0.id == rowID }),
                           self.rows[current].busy,
@@ -553,11 +583,12 @@ enum GitHub {
             let published = Self.date(from: release.publishedAt)
             let pairs = release.assets.map { ($0.name, $0.browserDownloadURL) }
             if let picked = MacAsset.pick(from: pairs), let assetURL = URL(string: picked.url) {
-                let version = await packageVersion(in: release, assetName: picked.name)
+                let meta = await packageMeta(in: release, assetName: picked.name)
                 return .release(RemoteRelease(
-                    tag: version,
+                    tag: meta.version,
                     assetName: picked.name,
                     assetURL: assetURL,
+                    assetSHA512: meta.sha512,
                     windowsOnly: false,
                     published: published
                 ))
@@ -566,6 +597,7 @@ enum GitHub {
                 tag: release.tagName,
                 assetName: nil,
                 assetURL: nil,
+                assetSHA512: nil,
                 windowsOnly: MacAsset.windowsOnly(release.assets.map(\.name)),
                 published: published
             ))
@@ -574,20 +606,24 @@ enum GitHub {
         }
     }
 
-    private static func packageVersion(in release: Release, assetName: String) async -> String {
+    private static func packageMeta(in release: Release, assetName: String) async -> (version: String, sha512: String?) {
         if let yml = release.assets.first(where: { $0.name == "latest-mac.yml" }),
-           let url = URL(string: yml.browserDownloadURL) {
+           let url = URL(string: yml.browserDownloadURL),
+           DownloadSecurity.isAllowedDownloadURL(url) {
             var request = URLRequest(url: url)
             request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
             if let (data, response) = try? await URLSession.shared.data(for: request),
                (response as? HTTPURLResponse)?.statusCode == 200,
-               let text = String(data: data, encoding: .utf8),
-               let version = MacAsset.version(inYml: text) {
-                return version
+               let text = String(data: data, encoding: .utf8) {
+                let version = MacAsset.version(inYml: text)
+                    ?? MacAsset.version(in: assetName)
+                    ?? release.tagName
+                let sha = DownloadSecurity.sha512Base64(fromYml: text, assetName: assetName)
+                return (version, sha)
             }
         }
-        if let version = MacAsset.version(in: assetName) { return version }
-        return release.tagName
+        if let version = MacAsset.version(in: assetName) { return (version, nil) }
+        return (release.tagName, nil)
     }
 
     private static func date(from raw: String?) -> Date? {
@@ -604,117 +640,135 @@ enum Installer {
     static func install(
         asset: URL,
         destinationName: String? = nil,
+        expectedBundleID: String,
+        expectedTeamID: String? = nil,
+        expectedSHA512: String? = nil,
         extraHosts: Set<String> = [],
+        requireSignature: Bool = true,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws {
-        let host = asset.host?.lowercased() ?? ""
-        let allowed = host == "github.com"
-            || host == "release-assets.githubusercontent.com"
-            || host.hasSuffix(".github.com")
-            || extraHosts.contains(host)
-        guard allowed else {
-            throw InstallError.message("Odkaz ke stažení není z povoleného zdroje.")
-        }
+        try DownloadSecurity.requireAllowedDownloadURL(asset, extraHosts: extraHosts)
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
 
-        let package = work.appendingPathComponent(asset.lastPathComponent)
-        try await DownloadProgress.save(asset, to: package, progress: progress)
+        let package = work.appendingPathComponent(try DownloadSecurity.safePackageFileName(from: asset))
+        try await DownloadProgress.save(asset, to: package, extraHosts: extraHosts, progress: progress)
+        if let expectedSHA512 {
+            try DownloadSecurity.requireSHA512(of: package, expectedBase64: expectedSHA512)
+        }
 
         let appURL: URL
         if package.pathExtension.lowercased() == "dmg" {
-            appURL = try mount(package, work: work)
+            appURL = try mount(package, work: work, expectedBundleID: expectedBundleID)
         } else {
             let unpack = work.appendingPathComponent("unpack", isDirectory: true)
+            try FileManager.default.createDirectory(at: unpack, withIntermediateDirectories: true)
             try run("/usr/bin/ditto", ["-xk", package.path, unpack.path])
-            guard let found = findApp(in: unpack) else {
-                throw InstallError.message("V balíčku není aplikace.")
-            }
-            appURL = found
+            try DownloadSecurity.assertSafeExtraction(root: unpack)
+            appURL = try findApp(in: unpack, expectedBundleID: expectedBundleID)
+        }
+
+        try DownloadSecurity.requireBundleID(appURL, expected: expectedBundleID)
+        if requireSignature {
+            try DownloadSecurity.requireCodeSignature(appURL, expectedTeamID: expectedTeamID)
+        } else if let expectedTeamID {
+            try DownloadSecurity.requireCodeSignature(appURL, expectedTeamID: expectedTeamID)
         }
 
         let destination = URL(fileURLWithPath: "/Applications", isDirectory: true)
             .appendingPathComponent(destinationName ?? appURL.lastPathComponent)
-        if let running = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleURL?.resolvingSymlinksInPath().path == destination.resolvingSymlinksInPath().path
-        }) {
-            if !running.terminate() { running.forceTerminate() }
-            try? await Task.sleep(for: .milliseconds(700))
-            if !running.isTerminated { running.forceTerminate() }
-        }
+        await terminateRunning(bundleID: expectedBundleID, destination: destination)
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
         try run("/usr/bin/ditto", [appURL.path, destination.path])
+        try DownloadSecurity.requireBundleID(destination, expected: expectedBundleID)
     }
 
-    private static func mount(_ dmg: URL, work: URL) throws -> URL {
+    private static func terminateRunning(bundleID: String, destination: URL) async {
+        let destinationPath = destination.resolvingSymlinksInPath().path
+        let matches = NSWorkspace.shared.runningApplications.filter { app in
+            if app.bundleIdentifier == bundleID { return true }
+            return app.bundleURL?.resolvingSymlinksInPath().path == destinationPath
+        }
+        for running in matches {
+            _ = running.terminate()
+        }
+        if !matches.isEmpty {
+            try? await Task.sleep(for: .milliseconds(700))
+            for running in matches where !running.isTerminated {
+                running.forceTerminate()
+            }
+        }
+    }
+
+    private static func mount(_ dmg: URL, work: URL, expectedBundleID: String) throws -> URL {
         let mount = work.appendingPathComponent("mnt", isDirectory: true)
         try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
         try run("/usr/bin/hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", mount.path, dmg.path])
         defer { _ = try? run("/usr/bin/hdiutil", ["detach", mount.path]) }
-        guard let app = findApp(in: mount) else {
-            throw InstallError.message("V obrazu disku není aplikace.")
-        }
+        let app = try findApp(in: mount, expectedBundleID: expectedBundleID)
         let copy = work.appendingPathComponent(app.lastPathComponent)
         try run("/usr/bin/ditto", [app.path, copy.path])
         return copy
     }
 
-    private static func findApp(in root: URL) -> URL? {
+    private static func findApp(in root: URL, expectedBundleID: String) throws -> URL {
         guard let enumerator = FileManager.default.enumerator(
             at: root,
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
-        ) else { return nil }
-        var best: URL?
-        var bestDepth = Int.max
+        ) else {
+            throw InstallError.message("V balíčku není aplikace.")
+        }
+        var matches: [(url: URL, depth: Int)] = []
         for case let url as URL in enumerator {
             guard url.pathExtension == "app" else { continue }
-            let depth = url.pathComponents.count
-            if depth < bestDepth {
-                best = url
-                bestDepth = depth
-            }
             enumerator.skipDescendants()
+            guard let bundleID = try? DownloadSecurity.readBundleID(at: url), bundleID == expectedBundleID else {
+                continue
+            }
+            matches.append((url, url.pathComponents.count))
         }
-        return best
+        guard let best = matches.min(by: { $0.depth < $1.depth }) else {
+            throw InstallError.message("V balíčku není aplikace s očekávaným Bundle ID.")
+        }
+        let sameDepth = matches.filter { $0.depth == best.depth }
+        guard sameDepth.count == 1 else {
+            throw InstallError.message("V balíčku je víc aplikací se stejným Bundle ID.")
+        }
+        return best.url
     }
 
     @discardableResult
     private static func run(_ launch: String, _ arguments: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: launch)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(data: data, encoding: .utf8) ?? ""
-        guard process.terminationStatus == 0 else {
-            throw InstallError.message(output.isEmpty ? "Příkaz selhal (\(launch))." : output)
-        }
-        return output
+        try DownloadSecurity.runCapture(launch, arguments)
     }
 }
 
 final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let onProgress: @Sendable (Int64, Int64) -> Void
     private let destination: URL
+    private let extraHosts: Set<String>
     private var continuation: CheckedContinuation<Void, Error>?
     private var failure: Error?
     private var session: URLSession?
 
-    init(destination: URL, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+    init(destination: URL, extraHosts: Set<String>, onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
         self.destination = destination
+        self.extraHosts = extraHosts
         self.onProgress = onProgress
     }
 
-    static func save(_ url: URL, to destination: URL, progress: @escaping @Sendable (Int64, Int64) -> Void) async throws {
-        let box = DownloadProgress(destination: destination, onProgress: progress)
+    static func save(
+        _ url: URL,
+        to destination: URL,
+        extraHosts: Set<String> = [],
+        progress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws {
+        try DownloadSecurity.requireAllowedDownloadURL(url, extraHosts: extraHosts)
+        let box = DownloadProgress(destination: destination, extraHosts: extraHosts, onProgress: progress)
         try await box.run(url)
     }
 
@@ -737,11 +791,35 @@ final class DownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked S
         onProgress(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let redirect = request.url,
+              DownloadSecurity.isAllowedDownloadURL(redirect, extraHosts: extraHosts)
+        else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else {
             failure = InstallError.message("Stažení selhalo (\(code)).")
             return
+        }
+        if let finalURL = downloadTask.response?.url ?? downloadTask.currentRequest?.url {
+            do {
+                try DownloadSecurity.requireAllowedDownloadURL(finalURL, extraHosts: extraHosts)
+            } catch {
+                failure = error
+                return
+            }
         }
         do {
             if FileManager.default.fileExists(atPath: destination.path) {

@@ -31,9 +31,18 @@ enum CursorFeed {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else { throw InstallError.message("Cursor odpověděl \(code).") }
         let payload = try JSONDecoder().decode(Payload.self, from: data)
-        guard let file = URL(string: payload.downloadUrl), file.pathExtension.lowercased() == "dmg" else {
+        guard let file = URL(string: payload.downloadUrl),
+              file.pathExtension.lowercased() == "dmg"
+        else {
             throw InstallError.message("Cursor nevrátil macOS balíček.")
         }
+        let allowedHosts: Set<String> = [
+            "downloads.cursor.com",
+            "download.todesktop.com",
+            "cdn.cursor.sh",
+            "cursor.com",
+        ]
+        try DownloadSecurity.requireAllowedDownloadURL(file, extraHosts: allowedHosts)
         return Remote(version: payload.version, url: file)
     }
 
