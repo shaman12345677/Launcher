@@ -354,26 +354,24 @@ final class Library {
         checking = true
         defer { checking = false }
         reloadInstalled()
-        await withTaskGroup(of: (String, ReleaseLookup).self) { group in
-            for row in rows {
-                guard let repo = row.app.repo else { continue }
-                group.addTask {
-                    (row.app.id, await GitHub.latest(repo: repo))
-                }
-            }
-            for await (id, lookup) in group {
-                guard let index = rows.firstIndex(where: { $0.app.id == id }) else { continue }
-                rows[index].lookup = lookup
-                if case .unavailable(let reason) = lookup, rows[index].installed == nil {
-                    rows[index].message = reason
-                } else if rows[index].canInstall || rows[index].installed != nil {
-                    if let message = rows[index].message,
-                       message.contains("GitHub")
-                        || message.contains("release")
-                        || message.contains("aktualizace")
-                        || message.contains("Síťová") {
-                        rows[index].message = nil
-                    }
+        // Postupně (ne paralelně) — jinak GitHub 60 req/h rychle vrátí 429
+        // a po odinstalaci nejde znovu nabídnout INSTALOVAT.
+        for row in rows {
+            guard let repo = row.app.repo else { continue }
+            guard let index = rows.firstIndex(where: { $0.app.id == row.app.id }) else { continue }
+            let previous = rows[index].lookup
+            let lookup = await GitHub.latest(repo: repo, previous: previous)
+            rows[index].lookup = lookup
+            if case .unavailable(let reason) = lookup, rows[index].installed == nil {
+                rows[index].message = reason
+            } else if case .release = lookup {
+                if let message = rows[index].message,
+                   message.contains("GitHub")
+                    || message.contains("rate limit")
+                    || message.contains("release")
+                    || message.contains("aktualizace")
+                    || message.contains("Síťová") {
+                    rows[index].message = nil
                 }
             }
         }
@@ -641,27 +639,65 @@ enum GitHub {
         }
     }
 
-    static func latest(repo: String) async -> ReleaseLookup {
-        var lastReason = "GitHub release se nepodařilo načíst."
-        for attempt in 1...3 {
-            let result = await fetchLatest(repo: repo)
-            switch result {
-            case .release:
-                return result
-            case .unavailable(let reason):
-                lastReason = reason
-                if attempt < 3 {
-                    try? await Task.sleep(for: .milliseconds(250 * attempt))
+    private struct CachedRelease: Codable {
+        var tag: String
+        var assetName: String?
+        var assetURL: String?
+        var assetSHA512: String?
+        var windowsOnly: Bool
+        var published: TimeInterval?
+    }
+
+    private static let cacheKey = "launcher.releaseCache"
+    private static let gate = Gate()
+
+    /// Jedno API volání najednou + pauza — šetří limit 60/h.
+    private actor Gate {
+        private var lastAt: ContinuousClock.Instant?
+        func waitTurn() async {
+            if let lastAt {
+                let elapsed = ContinuousClock.now - lastAt
+                let minGap: Duration = .milliseconds(400)
+                if elapsed < minGap {
+                    try? await Task.sleep(for: minGap - elapsed)
                 }
-            case .none:
-                break
             }
+            lastAt = .now
         }
-        // Fallback: seznam posledních releasů (když /latest selže např. race po publikaci).
-        if case .release(let release) = await fetchFromList(repo: repo) {
-            return .release(release)
+    }
+
+    static func latest(repo: String, previous: ReleaseLookup = .none) async -> ReleaseLookup {
+        let cached = loadCache(repo) ?? {
+            if case .release(let remote) = previous { return remote }
+            return nil
+        }()
+
+        let result = await fetchLatest(repo: repo)
+        switch result {
+        case .release(let remote):
+            saveCache(repo, remote)
+            return .release(remote)
+        case .unavailable(let reason) where reason.contains("rate limit"):
+            // Při 429 NESAHAT na /releases list (spálí další kvótu).
+            if let cached, cached.assetURL != nil {
+                return .release(cached)
+            }
+            return .unavailable(reason: reason)
+        case .unavailable:
+            // 404 / jiné: zkus list jednou, jinak cache.
+            let listed = await fetchFromList(repo: repo)
+            if case .release(let remote) = listed {
+                saveCache(repo, remote)
+                return .release(remote)
+            }
+            if let cached, cached.assetURL != nil {
+                return .release(cached)
+            }
+            return listed
+        case .none:
+            if let cached, cached.assetURL != nil { return .release(cached) }
+            return .unavailable(reason: "GitHub release se nepodařilo načíst.")
         }
-        return .unavailable(reason: lastReason)
     }
 
     private static func fetchLatest(repo: String) async -> ReleaseLookup {
@@ -671,7 +707,7 @@ enum GitHub {
         do {
             let (data, http) = try await get(url)
             if http.statusCode == 404 {
-                return await fetchFromList(repo: repo)
+                return .unavailable(reason: "Release 404 pro \(repo).")
             }
             if http.statusCode == 403 || http.statusCode == 429 {
                 return .unavailable(reason: "GitHub rate limit (\(http.statusCode)). Zkus za chvíli znovu.")
@@ -689,11 +725,14 @@ enum GitHub {
     }
 
     private static func fetchFromList(repo: String) async -> ReleaseLookup {
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=10") else {
+        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=5") else {
             return .unavailable(reason: "Neplatná adresa repozitáře \(repo).")
         }
         do {
             let (data, http) = try await get(url)
+            if http.statusCode == 403 || http.statusCode == 429 {
+                return .unavailable(reason: "GitHub rate limit (\(http.statusCode)). Zkus za chvíli znovu.")
+            }
             guard http.statusCode == 200 else {
                 return .unavailable(reason: "GitHub list \(http.statusCode) pro \(repo).")
             }
@@ -714,7 +753,7 @@ enum GitHub {
             return (asset.name, url)
         }
         if let picked = MacAsset.pick(from: pairs), let assetURL = URL(string: picked.url) {
-            let meta = await packageMeta(in: release, assetName: picked.name)
+            let meta = await packageMeta(assetName: picked.name, assets: release.assets, tagName: release.tagName)
             return .release(RemoteRelease(
                 tag: meta.version,
                 assetName: picked.name,
@@ -735,6 +774,7 @@ enum GitHub {
     }
 
     private static func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        await gate.waitTurn()
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -746,26 +786,35 @@ enum GitHub {
         return (data, http)
     }
 
-    private static func packageMeta(in release: Release, assetName: String) async -> (version: String, sha512: String?) {
-        if let yml = release.assets.first(where: { $0.name == "latest-mac.yml" }),
-           let raw = yml.browserDownloadURL,
-           let url = URL(string: raw),
-           DownloadSecurity.isAllowedDownloadURL(url) {
-            do {
-                let (data, http) = try await get(url)
-                if http.statusCode == 200, let text = String(data: data, encoding: .utf8) {
-                    let version = MacAsset.version(inYml: text)
-                        ?? MacAsset.version(in: assetName)
-                        ?? release.tagName
-                    let sha = DownloadSecurity.sha512Base64(fromYml: text, assetName: assetName)
-                    return (version, sha)
-                }
-            } catch {
-                // Manifest je volitelný — stačí tag / jméno assetu.
-            }
+    private static func packageMeta(
+        assetName: String,
+        assets: [Asset],
+        tagName: String
+    ) async -> (version: String, sha512: String?) {
+        // Nejdřív verze z názvu / tagu — bez dalšího downloadu (šetří síť i limity).
+        let fallbackVersion = MacAsset.version(in: assetName) ?? tagName
+        guard let yml = assets.first(where: { $0.name == "latest-mac.yml" }),
+              let raw = yml.browserDownloadURL,
+              let url = URL(string: raw),
+              DownloadSecurity.isAllowedDownloadURL(url)
+        else {
+            return (fallbackVersion, nil)
         }
-        if let version = MacAsset.version(in: assetName) { return (version, nil) }
-        return (release.tagName, nil)
+        do {
+            // latest-mac.yml jde z github.com (ne api.github.com) — nebere API kvótu.
+            var request = URLRequest(url: url, timeoutInterval: 20)
+            request.setValue("samek-launcher", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200, let text = String(data: data, encoding: .utf8) {
+                let version = MacAsset.version(inYml: text) ?? fallbackVersion
+                let sha = DownloadSecurity.sha512Base64(fromYml: text, assetName: assetName)
+                return (version, sha)
+            }
+        } catch {
+            // Manifest je volitelný.
+        }
+        return (fallbackVersion, nil)
     }
 
     private static func date(from raw: String?) -> Date? {
@@ -775,6 +824,40 @@ enum GitHub {
         if let date = formatter.date(from: raw) { return date }
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: raw)
+    }
+
+    private static func loadCache(_ repo: String) -> RemoteRelease? {
+        guard let data = UserDefaults.standard.data(forKey: cacheKey),
+              let all = try? JSONDecoder().decode([String: CachedRelease].self, from: data),
+              let cached = all[repo]
+        else { return nil }
+        return RemoteRelease(
+            tag: cached.tag,
+            assetName: cached.assetName,
+            assetURL: cached.assetURL.flatMap(URL.init(string:)),
+            assetSHA512: cached.assetSHA512,
+            windowsOnly: cached.windowsOnly,
+            published: cached.published.map(Date.init(timeIntervalSince1970:))
+        )
+    }
+
+    private static func saveCache(_ repo: String, _ remote: RemoteRelease) {
+        var all: [String: CachedRelease] = [:]
+        if let data = UserDefaults.standard.data(forKey: cacheKey),
+           let decoded = try? JSONDecoder().decode([String: CachedRelease].self, from: data) {
+            all = decoded
+        }
+        all[repo] = CachedRelease(
+            tag: remote.tag,
+            assetName: remote.assetName,
+            assetURL: remote.assetURL?.absoluteString,
+            assetSHA512: remote.assetSHA512,
+            windowsOnly: remote.windowsOnly,
+            published: remote.published?.timeIntervalSince1970
+        )
+        if let data = try? JSONEncoder().encode(all) {
+            UserDefaults.standard.set(data, forKey: cacheKey)
+        }
     }
 }
 
