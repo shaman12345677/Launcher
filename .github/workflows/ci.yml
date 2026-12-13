@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - cursor/security-hardening-b410
+      - cursor/launcher-windows-970c
+
+permissions:
+  contents: read
+
+jobs:
+  security-tests:
+    name: updater security (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - name: Install
+        run: npm ci --omit=dev
+      - name: Test
+        run: npm test
+        env:
+          GITHUB_TOKEN: "ghp_must_not_be_used_by_tests"
+          GH_TOKEN: "gho_must_not_be_used_by_tests"

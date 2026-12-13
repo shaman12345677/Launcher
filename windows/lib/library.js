@@ -1,0 +1,347 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const {
+  compareVersions,
+  stripVersion,
+  currentArch,
+  macOnly,
+} = require('./security');
+const { loadCatalog } = require('./catalog');
+const { loadSettings, saveSettings, installRootDir } = require('./settings');
+const { lookupRelease } = require('./github');
+const {
+  scanInstalled,
+  installAsset,
+  openInstalled,
+  launchSetup,
+  spawnDetached,
+  appDir,
+  trashDir,
+} = require('./installer');
+const { lookupSelfUpdate, prepareSelfUpdate, launchReplacer } = require('./updater');
+const cursor = require('./cursor');
+
+function pretty(tag) {
+  return stripVersion(tag);
+}
+
+function makeRow(app, installed, lookup) {
+  const remote = lookup && lookup.kind === 'release' ? lookup.release : null;
+  const updateAvailable = Boolean(
+    installed && remote?.assetURL && compareVersions(installed.version, remote.tag) < 0,
+  );
+  const canInstall = Boolean(remote?.assetURL && (!installed || updateAvailable));
+  return {
+    app,
+    installed: installed || null,
+    lookup: lookup || { kind: 'none' },
+    busy: false,
+    message: null,
+    progress: null,
+    updateAvailable,
+    canInstall,
+    remoteVersion: remote ? pretty(remote.tag) : null,
+    published: remote?.published || null,
+  };
+}
+
+function releaseStatusText(row, { trashed = false } = {}) {
+  if (row.app.storeURL) return 'APP STORE';
+  if (row.app.appStore && !row.app.repo) return 'JEŠTĚ NENÍ VYDÁNO';
+  if (row.lookup?.kind === 'release' && row.lookup.release?.macOnly && !row.lookup.release?.assetURL) {
+    return 'JEN MACOS';
+  }
+  if (row.canInstall) return 'K DISPOZICI K INSTALACI';
+  if (row.installed) return 'NAINSTALOVÁNO';
+  if (trashed) return 'JE V KOŠI';
+  switch (row.lookup?.kind) {
+    case 'unavailable':
+      return 'GITHUB NEDOSTUPNÝ';
+    case 'none':
+      return 'NEZKONTROLOVÁNO';
+    case 'release':
+      if (!row.lookup.release?.assetURL) return 'BEZ WINDOWS BALÍČKU';
+      return 'BEZ VEŘEJNÉHO RELEASE';
+    default:
+      return 'NEZKONTROLOVÁNO';
+  }
+}
+
+class Library {
+  constructor({ catalogRoot, dataDir, installRoot } = {}) {
+    this.catalog = loadCatalog(catalogRoot);
+    this.dataDir = dataDir;
+    this.installRoot = installRoot || installRootDir();
+    this.settings = loadSettings(dataDir);
+    this.rows = this.catalog.map((app) => makeRow(app, null, { kind: 'none' }));
+    this.checking = false;
+    this.installingAll = false;
+    this.query = '';
+    this.lastChecked = null;
+    this.launcherOffer = null;
+    this.launcherProgress = null;
+    this.cursor = { kind: 'idle' };
+  }
+
+  persist(partial) {
+    this.settings = saveSettings(partial, this.dataDir);
+  }
+
+  reloadInstalled() {
+    const found = scanInstalled(this.catalog, this.installRoot);
+    this.rows = this.rows.map((row) => {
+      const installed = found[row.app.id] || null;
+      const next = makeRow(row.app, installed, row.lookup);
+      next.busy = row.busy;
+      next.message = row.busy ? row.message : row.message;
+      next.progress = row.progress;
+      return next;
+    });
+  }
+
+  visible() {
+    const needle = this.query.trim().toLowerCase();
+    const hidden = new Set(this.settings.hiddenIDs || []);
+    const pinned = new Set(this.settings.pinnedIDs || []);
+    const opens = this.settings.opens || {};
+    return this.rows
+      .filter((row) => !hidden.has(row.app.id))
+      .filter((row) => {
+        if (!needle) return true;
+        const hay = `${row.app.name} ${row.app.subtitle} ${row.app.summary}`.toLowerCase();
+        return hay.includes(needle);
+      })
+      .sort((lhs, rhs) => {
+        const leftPin = pinned.has(lhs.app.id);
+        const rightPin = pinned.has(rhs.app.id);
+        if (leftPin !== rightPin) return leftPin ? -1 : 1;
+        switch (this.settings.sort) {
+          case 'nameDesc':
+            return rhs.app.name.localeCompare(lhs.app.name, 'cs');
+          case 'updated':
+            return new Date(rhs.published || 0) - new Date(lhs.published || 0);
+          case 'frequent':
+            return (opens[rhs.app.id] || 0) - (opens[lhs.app.id] || 0);
+          default:
+            return lhs.app.name.localeCompare(rhs.app.name, 'cs');
+        }
+      });
+  }
+
+  snapshot() {
+    return {
+      rows: this.rows.map((row) => ({
+        ...row,
+        releaseStatus: releaseStatusText(row, {
+          trashed: Boolean(this.settings.trash?.[row.app.id]),
+        }),
+      })),
+      visible: this.visible().map((row) => row.app.id),
+      checking: this.checking,
+      installingAll: this.installingAll,
+      query: this.query,
+      lastChecked: this.lastChecked,
+      launcherOffer: this.launcherOffer,
+      launcherProgress: this.launcherProgress,
+      cursor: this.cursor,
+      settings: this.settings,
+      version: process.env.npm_package_version || null,
+      updateCount: this.rows.filter((r) => r.updateAvailable).length,
+    };
+  }
+
+  async checkUpdates() {
+    if (this.checking) return this.snapshot();
+    this.checking = true;
+    try {
+      this.reloadInstalled();
+      for (const row of this.rows) {
+        if (!row.app.repo) continue;
+        try {
+          const offer = await lookupRelease(row.app.repo, { arch: currentArch() });
+          const release = {
+            tag: offer.tag || offer.version,
+            assetName: offer.assetName || null,
+            assetURL: offer.assetURL || null,
+            sha256: offer.sha256 || null,
+            macOnly: Boolean(offer.macOnly),
+            published: offer.published || null,
+          };
+          const idx = this.rows.findIndex((r) => r.app.id === row.app.id);
+          this.rows[idx] = makeRow(this.rows[idx].app, this.rows[idx].installed, {
+            kind: 'release',
+            release,
+          });
+        } catch (err) {
+          const idx = this.rows.findIndex((r) => r.app.id === row.app.id);
+          this.rows[idx].lookup = { kind: 'unavailable', reason: err.message };
+          if (!this.rows[idx].installed) this.rows[idx].message = err.message;
+        }
+      }
+      this.lastChecked = new Date().toISOString();
+    } finally {
+      this.checking = false;
+    }
+    return this.snapshot();
+  }
+
+  async install(id, onProgress) {
+    const idx = this.rows.findIndex((r) => r.app.id === id);
+    if (idx < 0) throw new Error('Aplikace není v katalogu.');
+    const row = this.rows[idx];
+    if (row.lookup?.kind !== 'release' || !row.lookup.release?.assetURL) {
+      throw new Error(
+        row.lookup?.kind === 'unavailable'
+          ? row.lookup.reason
+          : row.lookup?.release?.macOnly
+            ? 'Veřejný release je jen pro macOS.'
+            : 'Veřejný release nemá Windows balíček (.zip/.exe/.msi) s SHA256SUMS.',
+      );
+    }
+    this.rows[idx].busy = true;
+    this.rows[idx].progress = 0;
+    this.rows[idx].message = 'Stahuji…';
+    try {
+      const remote = row.lookup.release;
+      const result = await installAsset({
+        id: row.app.id,
+        name: row.app.name,
+        assetURL: remote.assetURL,
+        assetName: remote.assetName,
+        sha256: remote.sha256,
+        version: pretty(remote.tag),
+        exeNames: row.app.exeNames || [],
+        root: this.installRoot,
+        onProgress: (msg, p) => {
+          this.rows[idx].message = msg;
+          this.rows[idx].progress = p;
+          if (onProgress) onProgress(this.snapshot());
+        },
+      });
+      this.reloadInstalled();
+      const after = this.rows.findIndex((r) => r.app.id === id);
+      this.rows[after].busy = false;
+      this.rows[after].progress = null;
+      this.rows[after].message = result.needsLaunchInstaller
+        ? 'Balíček ověřen. Spouštím oficiální instalátor (jen ten soubor, nic dalšího).'
+        : null;
+      if (result.needsLaunchInstaller) {
+        launchSetup(result.url, this.installRoot);
+      }
+      return this.snapshot();
+    } catch (err) {
+      this.rows[idx].busy = false;
+      this.rows[idx].progress = null;
+      this.rows[idx].message = err.message;
+      throw err;
+    }
+  }
+
+  open(id) {
+    const row = this.rows.find((r) => r.app.id === id);
+    if (!row?.installed?.url) throw new Error('Aplikace není nainstalovaná.');
+    const opens = { ...(this.settings.opens || {}) };
+    opens[id] = (opens[id] || 0) + 1;
+    this.persist({ opens });
+    openInstalled(row.installed.url, this.installRoot);
+  }
+
+  uninstall(id) {
+    const dir = appDir(id, this.installRoot);
+    if (!fs.existsSync(dir)) throw new Error('Složka aplikace neexistuje.');
+    trashDir(dir, this.installRoot);
+    const trash = { ...(this.settings.trash || {}) };
+    delete trash[id];
+    this.persist({ trash });
+    this.reloadInstalled();
+    return this.snapshot();
+  }
+
+  async checkLauncher(currentVersion) {
+    try {
+      const offer = await lookupSelfUpdate(currentVersion);
+      this.launcherOffer = offer
+        ? {
+            version: offer.version,
+            asset: offer.assetURL,
+            name: offer.assetName,
+            sha256: offer.sha256,
+          }
+        : null;
+      return this.launcherOffer;
+    } catch (err) {
+      this.launcherOffer = null;
+      throw err;
+    }
+  }
+
+  async installLauncher(currentVersion, execPath, onProgress) {
+    if (!this.launcherOffer) throw new Error('Není co aktualizovat.');
+    this.launcherProgress = 'STAHUJI…';
+    if (onProgress) onProgress(this.launcherProgress);
+    try {
+      const offer = {
+        version: this.launcherOffer.version,
+        assetURL: this.launcherOffer.asset,
+        assetName: this.launcherOffer.name,
+        sha256: this.launcherOffer.sha256,
+      };
+      const prepared = await prepareSelfUpdate(offer, execPath);
+      this.launcherProgress = 'PŘIPRAVUJI VÝMĚNU…';
+      if (onProgress) onProgress(this.launcherProgress);
+      if (prepared.kind === 'setup') {
+        spawnDetached(prepared.packagePath);
+        return { restart: false };
+      }
+      launchReplacer(prepared.payload, execPath);
+      return { restart: true };
+    } catch (err) {
+      this.launcherProgress = null;
+      throw err;
+    }
+  }
+
+  async checkCursor() {
+    try {
+      const remote = await cursor.latestCursor();
+      const installed = cursor.installedCursorVersion();
+      if (installed && compareVersions(installed, remote.version) >= 0) {
+        this.cursor = { kind: 'current', version: installed };
+      } else {
+        this.cursor = {
+          kind: 'offer',
+          version: remote.version,
+          url: remote.url,
+          installed: Boolean(installed),
+        };
+      }
+    } catch (err) {
+      this.cursor = { kind: 'failed', message: err.message };
+    }
+    return this.cursor;
+  }
+
+  async installCursor(onProgress) {
+    if (this.cursor.kind !== 'offer') throw new Error('Cursor nemá nabídku k instalaci.');
+    const url = this.cursor.url;
+    const version = this.cursor.version;
+    const osTmp = require('os').tmpdir();
+    const dest = path.join(osTmp, `Cursor-${version}-setup.exe`);
+    this.cursor = { kind: 'working', label: 'STAHUJI…' };
+    if (onProgress) onProgress(this.snapshot());
+    await cursor.downloadCursorInstaller(url, dest);
+    cursor.launchCursorInstaller(dest);
+    this.cursor = { kind: 'working', label: 'SPOUŠTÍM INSTALÁTOR…' };
+    return this.snapshot();
+  }
+}
+
+module.exports = {
+  Library,
+  makeRow,
+  releaseStatusText,
+  pretty,
+  macOnly,
+};

@@ -1,0 +1,298 @@
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const zlib = require('zlib');
+const {
+  assertAllowedUrl,
+  assertSafeAssetName,
+  parseSHA256Sums,
+  parseSingleSha256File,
+  compareVersions,
+  stripVersion,
+  pickWindowsAsset,
+  isWindowsPackageName,
+  macOnly,
+  ALLOWED_UPDATE_HOSTS,
+  isRateLimitResponse,
+  formatRateLimitMessage,
+  releaseDownloadUrl,
+  resolveRedirectLocation,
+  tagFromReleasesUrl,
+  publicHeaders,
+  assertNoAuthHeaders,
+  cleanProcessEnv,
+  AUTH_ENV_KEYS,
+  userDataDir,
+  installRootDir,
+  assertPathInside,
+  assertSafeZipEntry,
+  isZipSymlink,
+  requireMatchingSha256,
+  hashForAsset,
+  isAllowedDownloadURL,
+} = require('../lib/security');
+const { loadCatalog } = require('../lib/catalog');
+const { extractZip, listZipEntries } = require('../lib/unzip');
+const { offerFromHashes } = require('../lib/github');
+const { mergeSums } = require('../scripts/sha256sums');
+
+function expectThrow(fn, re) {
+  let threw = false;
+  try {
+    fn();
+  } catch (err) {
+    threw = true;
+    if (re && !re.test(String(err.message || err))) {
+      throw new Error(`Očekávána chyba /${re}/, dostáno: ${err.message}`);
+    }
+  }
+  assert.ok(threw, 'očekávána výjimka');
+}
+
+function makeStoredZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const data = Buffer.from(entry.data);
+    const crc = zlib.crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc >>> 0, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    const localFile = Buffer.concat([local, name, data]);
+    localParts.push(localFile);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc >>> 0, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(entry.externalAttr || 0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(Buffer.concat([central, name]));
+    offset += localFile.length;
+  }
+  const locals = Buffer.concat(localParts);
+  const centrals = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centrals.length, 12);
+  eocd.writeUInt32LE(locals.length, 16);
+  return Buffer.concat([locals, centrals, eocd]);
+}
+
+async function main() {
+  assert.ok(ALLOWED_UPDATE_HOSTS.has('github.com'));
+  assert.ok(ALLOWED_UPDATE_HOSTS.has('release-assets.githubusercontent.com'));
+  assert.ok(isAllowedDownloadURL('https://github.com/shaman12345677/Launcher/releases/latest'));
+  assertAllowedUrl('https://github.com/shaman12345677/Launcher/releases/latest', 'releases');
+  expectThrow(() => assertAllowedUrl('http://github.com/x', 'releases'), /HTTPS/i);
+  expectThrow(() => assertAllowedUrl('https://evil.example/x', 'releases'), /hostitel/i);
+  assert.ok(!isAllowedDownloadURL('https://evil.example/x'));
+  assertAllowedUrl(
+    'https://downloads.cursor.com/file.exe',
+    'cursor',
+    new Set(['downloads.cursor.com']),
+  );
+
+  assertSafeAssetName('SeznamAplikaci-1.0.5-win-x64-portable.zip');
+  assertSafeAssetName('SeznamAplikaci-1.0.5-win-x64-setup.exe');
+  expectThrow(() => assertSafeAssetName('../evil.zip'), /Neplatný/);
+  expectThrow(() => assertSafeAssetName('evil.dmg'), /Nepodporovaný/);
+
+  const sums = parseSHA256Sums(
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.5-win-x64-portable.zip\n',
+  );
+  assert.equal(
+    sums['SeznamAplikaci-1.0.5-win-x64-portable.zip'],
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  );
+  const sidecar = parseSingleSha256File(
+    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *Tiskarny.zip\n',
+    'Tiskarny-1.0.0-win-x64.zip',
+  );
+  assert.equal(
+    sidecar['Tiskarny-1.0.0-win-x64.zip'],
+    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  );
+
+  assert.equal(compareVersions('1.0.1', '1.0.2'), -1);
+  assert.equal(compareVersions('1.0.5', 'v1.0.5'), 0);
+  assert.equal(stripVersion('v1.0.5'), '1.0.5');
+
+  const picked = pickWindowsAsset(
+    [
+      { name: 'SHA256SUMS' },
+      { name: 'SeznamAplikaci-1.0.5-notarized.dmg' },
+      { name: 'SeznamAplikaci-1.0.5-win-arm64-portable.zip' },
+      { name: 'SeznamAplikaci-1.0.5-win-x64-setup.exe' },
+      { name: 'SeznamAplikaci-1.0.5-win-x64-portable.zip' },
+    ],
+    'x64',
+  );
+  assert.equal(picked.name, 'SeznamAplikaci-1.0.5-win-x64-portable.zip');
+  assert.ok(isWindowsPackageName('Tiskarny-1.2.0-win-x64.zip'));
+  assert.ok(!isWindowsPackageName('Znaky-1.0.4-macos-arm64-notarized.zip'));
+  assert.ok(
+    macOnly([
+      'Znaky-1.0.4-macos-arm64-notarized.zip',
+      'Znaky-1.0.4-macos-arm64-notarized.dmg',
+      'SHA256SUMS',
+    ]),
+  );
+
+  assert.equal(
+    releaseDownloadUrl('shaman12345677/Launcher', 'v1.0.5', 'SHA256SUMS'),
+    'https://github.com/shaman12345677/Launcher/releases/download/v1.0.5/SHA256SUMS',
+  );
+  assert.ok(isRateLimitResponse(429, {}));
+  assert.ok(isRateLimitResponse(403, { 'x-ratelimit-remaining': '0' }));
+  assert.ok(!isRateLimitResponse(403, { 'x-ratelimit-remaining': '12' }));
+  assert.ok(isRateLimitResponse(403, {}, 'API rate limit exceeded'));
+  const rlMsg = formatRateLimitMessage(403, {
+    'x-ratelimit-remaining': '0',
+    'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600),
+  });
+  assert.ok(/rate limit/i.test(rlMsg));
+  assert.ok(!/auth selhala/i.test(rlMsg));
+  assert.ok(/Europe\/Prague/.test(rlMsg));
+
+  const redirected = resolveRedirectLocation(
+    302,
+    { location: 'https://github.com/shaman12345677/Launcher/releases/tag/v1.0.5' },
+    'https://github.com/shaman12345677/Launcher/releases/latest',
+  );
+  assert.equal(redirected, 'https://github.com/shaman12345677/Launcher/releases/tag/v1.0.5');
+  assert.equal(tagFromReleasesUrl(redirected), 'v1.0.5');
+  assert.equal(
+    tagFromReleasesUrl(
+      resolveRedirectLocation(
+        302,
+        { Location: '/shaman12345677/Launcher/releases/tag/v1.0.6' },
+        'https://github.com/shaman12345677/Launcher/releases/latest',
+      ),
+    ),
+    'v1.0.6',
+  );
+
+  const hashes = parseSHA256Sums(
+    [
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.6-win-x64-portable.zip',
+      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SeznamAplikaci-1.0.6-notarized.dmg',
+    ].join('\n'),
+  );
+  const offer = offerFromHashes(
+    'shaman12345677/Launcher',
+    'v1.0.6',
+    hashes,
+    'x64',
+    '1.0.5',
+  );
+  assert.equal(offer.assetName, 'SeznamAplikaci-1.0.6-win-x64-portable.zip');
+  assert.equal(offer.sha256, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+  assert.equal(
+    offer.assetURL,
+    'https://github.com/shaman12345677/Launcher/releases/download/v1.0.6/SeznamAplikaci-1.0.6-win-x64-portable.zip',
+  );
+  assert.equal(hashForAsset(hashes, offer.assetName), offer.sha256);
+  const current = offerFromHashes('shaman12345677/Launcher', 'v1.0.5', hashes, 'x64', '1.0.5');
+  assert.equal(current.upToDate, true);
+
+  expectThrow(
+    () => requireMatchingSha256('0'.repeat(64), '1'.repeat(64), 'x.zip'),
+    /SHA-256 nesedí/,
+  );
+
+  process.env.GITHUB_TOKEN = 'ghp_should_never_leak';
+  process.env.GH_TOKEN = 'gho_should_never_leak';
+  const headers = publicHeaders('application/vnd.github+json');
+  assertNoAuthHeaders(headers);
+  assert.equal(headers.Authorization, undefined);
+  const cleaned = cleanProcessEnv(process.env);
+  for (const key of AUTH_ENV_KEYS) {
+    assert.equal(cleaned[key], undefined);
+  }
+  delete process.env.GITHUB_TOKEN;
+  delete process.env.GH_TOKEN;
+
+  const dataDir = userDataDir('/tmp/home', '/tmp/AppData/Roaming');
+  assert.equal(dataDir, path.join('/tmp/AppData/Roaming', 'SeznamAplikaci'));
+  const inst = installRootDir('/tmp/home', '/tmp/AppData/Local');
+  assert.equal(inst, path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci'));
+  assertPathInside(path.join(inst, 'cz.samek.znaky'), inst);
+  expectThrow(() => assertPathInside('/etc/passwd', inst), /opouští/);
+
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-zip-'));
+  assertSafeZipEntry('Seznam Aplikací/Seznam Aplikací.exe', dest);
+  expectThrow(() => assertSafeZipEntry('../evil.exe', dest), /\.\./);
+  expectThrow(() => assertSafeZipEntry('/tmp/evil', dest), /Absolutní/);
+  assert.equal(isZipSymlink(0o120000 << 16), true);
+  assert.equal(isZipSymlink(0o100644 << 16), false);
+
+  const safeZip = path.join(dest, 'safe.zip');
+  fs.writeFileSync(safeZip, makeStoredZip([{ name: 'App/App.exe', data: Buffer.from('hello') }]));
+  const names = await listZipEntries(safeZip);
+  assert.ok(names.includes('App/App.exe'));
+  const extracted = path.join(dest, 'out');
+  await extractZip(safeZip, extracted);
+  assert.ok(fs.existsSync(path.join(extracted, 'App', 'App.exe')));
+  assert.equal(fs.readFileSync(path.join(extracted, 'App', 'App.exe'), 'utf8'), 'hello');
+
+  const slipZip = path.join(dest, 'slip.zip');
+  fs.writeFileSync(slipZip, makeStoredZip([{ name: '../evil.exe', data: Buffer.from('nope') }]));
+  await extractZip(slipZip, path.join(dest, 'slip-out')).then(
+    () => {
+      throw new Error('zip-slip nesmí projít');
+    },
+    (err) => {
+      assert.match(String(err.message), /\.\.|Nebezpečná|unsafe/i);
+    },
+  );
+
+  const catalog = loadCatalog(path.join(__dirname, '..', '..'));
+  assert.ok(catalog.length >= 10);
+  const ids = catalog.map((a) => a.id);
+  assert.ok(ids.includes('cz.samekt.seznam'));
+  assert.ok(ids.includes('cz.samek.tiskarny'));
+
+  const swift = fs.readFileSync(path.join(__dirname, '..', '..', 'Sources', 'Catalog.swift'), 'utf8');
+  const swiftIds = [...swift.matchAll(/id: "([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...ids].sort(), [...swiftIds].sort());
+
+  const rooted = path.join(__dirname, '..');
+  for (const file of ['main.js', 'preload.js', 'lib/security.js', 'lib/github.js', 'lib/updater.js']) {
+    const text = fs.readFileSync(path.join(rooted, file), 'utf8');
+    assert.ok(!text.includes('ghp_'), `${file} nesmí obsahovat ghp_`);
+    assert.ok(!text.includes('github_pat_'), `${file} nesmí obsahovat github_pat_`);
+  }
+
+  const macLine =
+    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  SeznamAplikaci-1.0.5-notarized.dmg\n';
+  const dummy = path.join(dest, 'SeznamAplikaci-1.0.5-win-x64-portable.zip');
+  fs.writeFileSync(dummy, 'abc');
+  const merged = mergeSums(macLine, [dummy]);
+  assert.match(merged, /SeznamAplikaci-1\.0\.5-notarized\.dmg/);
+  assert.match(merged, /SeznamAplikaci-1\.0\.5-win-x64-portable\.zip/);
+  assert.ok(!merged.toLowerCase().includes('sha256sums\n'));
+
+  fs.rmSync(dest, { recursive: true, force: true });
+  console.log('test-security: OK');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
