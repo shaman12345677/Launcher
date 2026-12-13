@@ -29,6 +29,37 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
+function isWeb(row) {
+  return row?.app?.kind === 'web';
+}
+
+function icon(name) {
+  const svg = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  const inner = {
+    bell: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10 21a2 2 0 0 0 4 0"/>',
+    bellBadge:
+      '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10 21a2 2 0 0 0 4 0"/><circle cx="18" cy="5.5" r="3" fill="currentColor" stroke="none"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    star: '<polygon points="12 3 14.9 9.3 22 10 16.5 14.7 18.2 22 12 18.2 5.8 22 7.5 14.7 2 10 9.1 9.3"/>',
+    starFill:
+      '<polygon points="12 3 14.9 9.3 22 10 16.5 14.7 18.2 22 12 18.2 5.8 22 7.5 14.7 2 10 9.1 9.3" fill="currentColor" stroke="currentColor"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    grid: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1" fill="currentColor" stroke="none"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    more: '<circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
+  }[name];
+  return inner ? `<svg ${svg}>${inner}</svg>` : '';
+}
+
+function panelHead(title, closeAct) {
+  return `<div class="panel-head">
+      <h2>${title}</h2>
+      <button type="button" class="icon-btn panel-close" data-act="${esc(closeAct)}" title="Zavřít">${icon('close')}</button>
+    </div>`;
+}
+
 function pretty(tag) {
   const t = String(tag || '');
   return t.toLowerCase().startsWith('v') ? t.slice(1) : t;
@@ -99,6 +130,7 @@ function cursorControl() {
 }
 
 function versionLabel(row) {
+  if (isWeb(row)) return 'WEB';
   if (row.installed) return `V${esc(row.installed.version)}`;
   if (row.lookup?.kind === 'release') return `V${esc(pretty(row.lookup.release.tag))}`;
   if (row.app.appStore) return 'iOS';
@@ -119,12 +151,12 @@ function card(row) {
       </div>`;
   } else {
     actions = `<div class="actions">
-      ${row.installed ? `<button class="outline" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
+      ${row.installed || isWeb(row) ? `<button class="outline" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
       ${row.canInstall ? `<button class="${row.installed ? 'fill' : 'outline'}" data-act="install" data-id="${esc(row.app.id)}" ${row.busy ? 'disabled' : ''}>${row.busy ? 'STAHUJI…' : row.installed ? 'AKTUALIZOVAT' : 'INSTALOVAT'}</button>` : ''}
       ${!row.canInstall && row.app.storeURL ? `<button class="outline" data-act="external" data-url="${esc(row.app.storeURL)}">APP STORE</button>` : ''}
-      <button class="icon-btn" data-act="pin" data-id="${esc(row.app.id)}" title="Připnout">${pinned ? '★' : '☆'}</button>
+      <button class="icon-btn" data-act="pin" data-id="${esc(row.app.id)}" title="Připnout">${pinned ? icon('starFill') : icon('star')}</button>
       <div class="menu">
-        <button class="icon-btn" data-act="menu" data-id="${esc(row.app.id)}">⋯</button>
+        <button class="icon-btn" data-act="menu" data-id="${esc(row.app.id)}" title="Další">${icon('more')}</button>
         ${menu ? `<div class="menu-list">
           <button data-act="detail" data-id="${esc(row.app.id)}">Podrobnosti</button>
           <button data-act="pin" data-id="${esc(row.app.id)}">${pinned ? 'Odepnout' : 'Připnout'}</button>
@@ -170,11 +202,11 @@ function tableLine(row) {
       <div style="font-weight:600">${esc(row.app.name)}</div>
       <div class="sub">${esc(row.app.subtitle)}</div>
     </div>
-    <div class="ver">${row.installed ? esc(row.installed.version) : row.app.appStore ? 'iOS' : esc(row.remoteVersion || '—')}</div>
+    <div class="ver">${isWeb(row) ? 'WEB' : row.installed ? esc(row.installed.version) : row.app.appStore ? 'iOS' : esc(row.remoteVersion || '—')}</div>
     <div class="msg">${esc(row.message || row.releaseStatus || '')}</div>
     <div class="msg">${row.published ? esc(formatDay(row.published)) : '—'}</div>
     <div class="actions">
-      ${row.installed ? `<button class="compact" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
+      ${row.installed || isWeb(row) ? `<button class="compact" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
       ${row.canInstall ? `<button class="compact" data-act="install" data-id="${esc(row.app.id)}" ${row.busy ? 'disabled' : ''}>${row.busy ? 'STAHUJI…' : row.installed ? 'AKTUALIZOVAT' : 'INSTALOVAT'}</button>` : ''}
     </div>
   </div>`;
@@ -217,13 +249,8 @@ function detailPanel() {
   const shot = shots[Math.min(shotIndex, Math.max(shots.length - 1, 0))];
   return `<div class="overlay" data-act="close-detail">
     <div class="panel" data-stop="1">
-      <div style="display:flex;gap:8px;align-items:center">
-        <div style="flex:1">
-          <h2>${esc(row.app.name)}</h2>
-          <div class="sub">${esc(row.app.subtitle)}</div>
-        </div>
-        <button class="icon-btn" data-act="close-detail">✕</button>
-      </div>
+      ${panelHead(`${esc(row.app.name)}`, 'close-detail')}
+      <div class="sub" style="margin-top:-8px">${esc(row.app.subtitle)}</div>
       ${shot ? `<p><img class="shot" src="${shotSrc(shot)}" alt="" /></p>` : ''}
       <p class="story">${esc(row.app.story)}</p>
       <div class="fact"><span>VERZE</span><span>${esc(row.installed?.version || (row.app.appStore ? 'jen iPhone' : 'není nainstalováno'))}</span></div>
@@ -231,7 +258,7 @@ function detailPanel() {
       ${row.lookup?.kind === 'release' ? `<div class="fact"><span>RELEASE</span><span>${esc(row.lookup.release.tag)}</span></div>` : ''}
       ${row.lookup?.kind === 'release' && row.lookup.release.assetName ? `<div class="fact"><span>BALÍČEK</span><span>${esc(row.lookup.release.assetName)}</span></div>` : ''}
       <div class="actions" style="margin-top:16px">
-        ${row.installed ? `<button class="outline" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
+        ${row.installed || isWeb(row) ? `<button class="outline" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
         ${row.installed ? `<button class="outline" data-act="confirm-remove" data-id="${esc(row.app.id)}">ODINSTALOVAT</button>` : ''}
         ${row.canInstall ? `<button class="fill" data-act="install" data-id="${esc(row.app.id)}">${row.busy ? 'STAHUJI…' : row.installed ? 'AKTUALIZOVAT' : 'INSTALOVAT'}</button>` : ''}
       </div>
@@ -244,7 +271,7 @@ function noticesPanel() {
   const notices = (state.rows || []).filter((r) => r.updateAvailable);
   return `<div class="overlay" data-act="close-notices">
     <div class="panel narrow" data-stop="1">
-      <div style="display:flex"><h2 style="flex:1">Oznámení</h2><button class="icon-btn" data-act="close-notices">✕</button></div>
+      ${panelHead('Oznámení', 'close-notices')}
       ${notices.length === 0 ? `<p class="muted">${state.checking ? 'Kontroluji aktualizace…' : 'Žádné nové aktualizace.'}</p>` : notices.map((row) => `
         <div class="actions" style="margin:10px 0">
           <div style="flex:1">
@@ -265,7 +292,7 @@ function settingsPanel() {
   const pinned = (state.rows || []).filter((r) => (s.pinnedIDs || []).includes(r.app.id));
   return `<div class="overlay" data-act="close-settings">
     <div class="panel narrow" data-stop="1">
-      <div style="display:flex"><h2 style="flex:1">Nastavení</h2><button class="icon-btn" data-act="close-settings">✕</button></div>
+      ${panelHead('Nastavení', 'close-settings')}
       <div class="group">
         <div class="section">VZHLED</div>
         <div class="choices">
@@ -316,25 +343,25 @@ function render() {
       <div class="brand">SEZNAM APLIKACÍ</div>
       ${launcherControl()}
       <div class="spacer"></div>
-      <button class="icon-btn" data-act="notices" title="Oznámení">${state.updateCount > 0 ? '🔔' : 'bell'}</button>
+      <button class="icon-btn" data-act="notices" title="Oznámení">${state.updateCount > 0 ? icon('bellBadge') : icon('bell')}</button>
       ${cursorControl()}
-      <button class="icon-btn" data-act="settings" title="Nastavení">⚙</button>
+      <button class="icon-btn" data-act="settings" title="Nastavení">${icon('gear')}</button>
     </div>
     <div class="line"></div>
     <div class="toolbar">
       <button class="tab on">APLIKACE</button>
       ${hiddenCount ? `<button class="tab" data-act="settings">SKRYTÉ</button>` : ''}
-      <button class="icon-btn" data-act="check" ${state.checking ? 'disabled' : ''} title="Obnovit">↻</button>
+      <button class="icon-btn" data-act="check" ${state.checking ? 'disabled' : ''} title="Obnovit">${icon('refresh')}</button>
       <div class="spacer"></div>
       ${state.updateCount > 0 || state.installingAll ? `<button class="fill" data-act="install-all" ${state.installingAll ? 'disabled' : ''}>${state.installingAll ? 'AKTUALIZUJI…' : `AKTUALIZOVAT VŠE (${state.updateCount})`}</button>` : ''}
       <span class="label">SEŘADIT</span>
       <select data-act="sort">
         ${SORTS.map((s) => `<option value="${s.id}" ${state.settings.sort === s.id ? 'selected' : ''}>${s.title}</option>`).join('')}
       </select>
-      <div class="search"><span>⌕</span><input data-act="query" placeholder="Hledat aplikace" value="${esc(state.query || '')}" /></div>
+      <div class="search">${icon('search')}<input data-act="query" placeholder="Hledat aplikace" value="${esc(state.query || '')}" /></div>
       <div class="view-switch">
-        <button class="view-btn ${state.settings.layout === 'grid' ? 'on' : ''}" data-act="layout" data-value="grid" title="Mřížka">▦</button>
-        <button class="view-btn ${state.settings.layout === 'table' ? 'on' : ''}" data-act="layout" data-value="table" title="Seznam">☰</button>
+        <button class="view-btn ${state.settings.layout === 'grid' ? 'on' : ''}" data-act="layout" data-value="grid" title="Mřížka">${icon('grid')}</button>
+        <button class="view-btn ${state.settings.layout === 'table' ? 'on' : ''}" data-act="layout" data-value="table" title="Seznam">${icon('list')}</button>
       </div>
     </div>
     <div class="line"></div>

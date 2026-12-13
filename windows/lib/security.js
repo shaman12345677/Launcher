@@ -125,6 +125,23 @@ function extraHostsFrom(extraHosts) {
   return new Set(extraHosts);
 }
 
+function isAllowedWebOpenURL(rawUrl) {
+  let url;
+  try {
+    url = typeof rawUrl === 'string' ? new URL(rawUrl) : rawUrl;
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  const host = (url.hostname || '').toLowerCase();
+  if (!host) return false;
+  if (host === 'github.com' || host.endsWith('.github.com')) return true;
+  if (host === 'github.io' || host.endsWith('.github.io')) return true;
+  if (host === 'apps.apple.com' || host.endsWith('.apple.com')) return true;
+  if (CURSOR_HOSTS.has(host)) return true;
+  return isAllowedDownloadURL(url);
+}
+
 function isAllowedDownloadURL(rawUrl, extraHosts = []) {
   let url;
   try {
@@ -477,6 +494,7 @@ module.exports = {
   resolveRedirectLocation,
   tagFromReleasesUrl,
   isAllowedDownloadURL,
+  isAllowedWebOpenURL,
   assertAllowedUrl,
   assertSafeAssetName,
   parseSHA256Sums,

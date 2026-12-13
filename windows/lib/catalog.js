@@ -15,6 +15,29 @@ function catalogPath(rootDir) {
   throw new Error('Nenalezen catalog/apps.json.');
 }
 
+function isWebApp(app) {
+  return Boolean(app && app.kind === 'web');
+}
+
+function assertCatalogApp(app) {
+  if (!app.id || !app.name) {
+    throw new Error('Položka katalogu musí mít id a name.');
+  }
+  if (!isWebApp(app)) return;
+  if (!app.webURL) {
+    throw new Error(`${app.id}: webová aplikace musí mít webURL.`);
+  }
+  let url;
+  try {
+    url = new URL(app.webURL);
+  } catch {
+    throw new Error(`${app.id}: neplatné webURL.`);
+  }
+  if (url.protocol !== 'https:') {
+    throw new Error(`${app.id}: webURL musí používat HTTPS.`);
+  }
+}
+
 function loadCatalog(rootDir = path.join(__dirname, '..', '..')) {
   const file = catalogPath(rootDir);
   const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -22,9 +45,7 @@ function loadCatalog(rootDir = path.join(__dirname, '..', '..')) {
     throw new Error('catalog/apps.json musí obsahovat pole apps.');
   }
   for (const app of raw.apps) {
-    if (!app.id || !app.name) {
-      throw new Error('Položka katalogu musí mít id a name.');
-    }
+    assertCatalogApp(app);
   }
   return raw.apps;
 }
@@ -32,4 +53,6 @@ function loadCatalog(rootDir = path.join(__dirname, '..', '..')) {
 module.exports = {
   catalogPath,
   loadCatalog,
+  isWebApp,
+  assertCatalogApp,
 };

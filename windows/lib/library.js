@@ -8,7 +8,7 @@ const {
   currentArch,
   macOnly,
 } = require('./security');
-const { loadCatalog } = require('./catalog');
+const { loadCatalog, isWebApp } = require('./catalog');
 const { loadSettings, saveSettings, installRootDir } = require('./settings');
 const { lookupRelease } = require('./github');
 const {
@@ -30,9 +30,14 @@ function pretty(tag) {
 function makeRow(app, installed, lookup) {
   const remote = lookup && lookup.kind === 'release' ? lookup.release : null;
   const updateAvailable = Boolean(
-    installed && remote?.assetURL && compareVersions(installed.version, remote.tag) < 0,
+    !isWebApp(app) &&
+      installed &&
+      remote?.assetURL &&
+      compareVersions(installed.version, remote.tag) < 0,
   );
-  const canInstall = Boolean(remote?.assetURL && (!installed || updateAvailable));
+  const canInstall = Boolean(
+    !isWebApp(app) && remote?.assetURL && (!installed || updateAvailable),
+  );
   return {
     app,
     installed: installed || null,
@@ -48,6 +53,7 @@ function makeRow(app, installed, lookup) {
 }
 
 function releaseStatusText(row, { trashed = false } = {}) {
+  if (isWebApp(row.app)) return 'WEBOVÁ APLIKACE';
   if (row.app.storeURL) return 'APP STORE';
   if (row.app.appStore && !row.app.repo) return 'JEŠTĚ NENÍ VYDÁNO';
   if (row.lookup?.kind === 'release' && row.lookup.release?.macOnly && !row.lookup.release?.assetURL) {
@@ -158,6 +164,11 @@ class Library {
     try {
       this.reloadInstalled();
       for (const row of this.rows) {
+        if (isWebApp(row.app)) {
+          const idx = this.rows.findIndex((r) => r.app.id === row.app.id);
+          this.rows[idx] = makeRow(this.rows[idx].app, this.rows[idx].installed, { kind: 'web' });
+          continue;
+        }
         if (!row.app.repo) continue;
         try {
           const offer = await lookupRelease(row.app.repo, { arch: currentArch() });
@@ -241,11 +252,18 @@ class Library {
 
   open(id) {
     const row = this.rows.find((r) => r.app.id === id);
+    if (isWebApp(row?.app)) {
+      const opens = { ...(this.settings.opens || {}) };
+      opens[id] = (opens[id] || 0) + 1;
+      this.persist({ opens });
+      return { kind: 'web', url: row.app.webURL };
+    }
     if (!row?.installed?.url) throw new Error('Aplikace není nainstalovaná.');
     const opens = { ...(this.settings.opens || {}) };
     opens[id] = (opens[id] || 0) + 1;
     this.persist({ opens });
     openInstalled(row.installed.url, this.installRoot);
+    return { kind: 'app' };
   }
 
   uninstall(id) {
@@ -344,4 +362,5 @@ module.exports = {
   releaseStatusText,
   pretty,
   macOnly,
+  isWebApp,
 };

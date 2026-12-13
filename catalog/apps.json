@@ -34,11 +34,13 @@
       "platforms": ["macos", "windows"],
       "storeURL": null,
       "appStore": false,
+      "kind": "web",
+      "webURL": "https://shaman12345677.github.io/qr-text-public/",
       "subtitle": "Text do QR kódu",
       "summary": "Vygeneruje QR kód z textu a uloží ho jako obrázek.",
       "story": "Z textu udělá QR kód a hned ukáže náhled. Kromě samotného textu má kód i název a může k němu být připojený obrázek.\n\nHotový kód jde nahrát na GitHub, takže odkaz nemusíš skládat ručně. Než se dá pracovat, aplikace si ověří, že je API připravené.",
       "shots": ["qr"],
-      "exeNames": ["QR Text Generator.exe", "QRText.exe", "qr-text.exe"]
+      "exeNames": []
     },
     {
       "id": "cz.samek.scanerip",

@@ -58,6 +58,7 @@ input { font: inherit; color: inherit; }
   min-height: 34px;
 }
 .icon-btn { width: 36px; display: grid; place-items: center; }
+.icon-btn svg, .view-btn svg, .search svg { width: 18px; height: 18px; display: block; }
 .outline, .fill {
   padding: 0 12px;
   font-size: 12px;
@@ -193,6 +194,25 @@ html[data-theme="light"] .bar { background: rgba(0,0,0,0.08); }
 }
 .panel.narrow { width: min(520px, 92vw); }
 .panel h2 { margin: 0 0 12px; font-size: 26px; }
+.panel-head {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.panel-head h2 {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.panel-close {
+  margin-left: auto;
+  flex: 0 0 auto;
+  order: 2;
+}
 .story { font-size: 14px; line-height: 1.5; opacity: 0.86; white-space: pre-wrap; }
 .fact { display: flex; gap: 8px; font-size: 13px; margin: 4px 0; }
 .fact span:first-child { width: 80px; color: var(--faint); font-size: 11px; letter-spacing: 1px; }

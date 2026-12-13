@@ -33,8 +33,10 @@ const {
   requireMatchingSha256,
   hashForAsset,
   isAllowedDownloadURL,
+  isAllowedWebOpenURL,
 } = require('../lib/security');
-const { loadCatalog } = require('../lib/catalog');
+const { loadCatalog, isWebApp } = require('../lib/catalog');
+const { releaseStatusText, makeRow } = require('../lib/library');
 const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
@@ -267,6 +269,14 @@ async function main() {
   const ids = catalog.map((a) => a.id);
   assert.ok(ids.includes('cz.samekt.seznam'));
   assert.ok(ids.includes('cz.samek.tiskarny'));
+  const qr = catalog.find((a) => a.id === 'com.qrtext.github');
+  assert.ok(isWebApp(qr));
+  assert.equal(qr.webURL, 'https://shaman12345677.github.io/qr-text-public/');
+  const qrRow = makeRow(qr, null, { kind: 'web' });
+  assert.equal(releaseStatusText(qrRow), 'WEBOVÁ APLIKACE');
+  assert.equal(qrRow.canInstall, false);
+  assert.ok(isAllowedWebOpenURL(qr.webURL));
+  assert.ok(!isAllowedWebOpenURL('http://shaman12345677.github.io/qr-text-public/'));
 
   const swift = fs.readFileSync(path.join(__dirname, '..', '..', 'Sources', 'Catalog.swift'), 'utf8');
   const swiftIds = [...swift.matchAll(/id: "([^"]+)"/g)].map((m) => m[1]);

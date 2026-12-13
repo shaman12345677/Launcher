@@ -72,8 +72,11 @@ function createWindow() {
       sandbox: true,
       spellcheck: false,
     },
+    autoHideMenuBar: true,
     show: false,
   });
+  Menu.setApplicationMenu(null);
+  mainWindow.setMenuBarVisibility(false);
   mainWindow.once('ready-to-show', () => mainWindow.show());
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.on('closed', () => {
@@ -81,37 +84,13 @@ function createWindow() {
   });
 }
 
-function buildMenu() {
-  const template = [
-    {
-      label: PRODUCT_NAME,
-      submenu: [
-        {
-          label: 'Zkontrolovat aktualizace…',
-          accelerator: 'CmdOrCtrl+U',
-          click: () => {
-            checkLauncher(true).catch((err) => {
-              dialog.showErrorBox('Chyba aktualizace', err.message);
-            });
-          },
-        },
-        { type: 'separator' },
-        { role: 'quit', label: 'Ukončit' },
-      ],
-    },
-    {
-      label: 'Zobrazit',
-      submenu: [
-        { role: 'reload', label: 'Znovu načíst' },
-        { role: 'toggleDevTools', label: 'Nástroje vývojáře' },
-        { type: 'separator' },
-        { role: 'resetZoom', label: 'Skutečná velikost' },
-        { role: 'zoomIn', label: 'Přiblížit' },
-        { role: 'zoomOut', label: 'Oddálit' },
-      ],
-    },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+function openHttps(url) {
+  const { isAllowedWebOpenURL } = require('./lib/security');
+  const parsed = new URL(url);
+  if (!isAllowedWebOpenURL(parsed.href)) {
+    throw new Error('Odkaz nejde otevřít.');
+  }
+  return shell.openExternal(parsed.href);
 }
 
 async function checkLauncher(interactive) {
@@ -157,7 +136,6 @@ app.whenReady().then(async () => {
   const appearance = library.settings.appearance || 'system';
   nativeTheme.themeSource = appearance === 'system' ? 'system' : appearance;
   createWindow();
-  buildMenu();
 
   if (library.settings.checkOnLaunch) {
     setTimeout(() => {
@@ -277,8 +255,11 @@ ipcMain.handle('library:installAll', async () => {
   return library.snapshot();
 });
 
-ipcMain.handle('library:open', (_e, id) => {
-  library.open(id);
+ipcMain.handle('library:open', async (_e, id) => {
+  const result = library.open(id);
+  if (result?.kind === 'web') {
+    await openHttps(result.url);
+  }
   emit();
   return library.snapshot();
 });
@@ -345,18 +326,8 @@ ipcMain.handle('cursor:install', async () => {
 });
 
 ipcMain.handle('shell:open', (_e, url) => {
-  const { assertAllowedUrl, CURSOR_HOSTS } = require('./lib/security');
   try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:') throw new Error('Jen HTTPS.');
-    if (parsed.hostname === 'github.com' || parsed.hostname.endsWith('.github.com')) {
-      assertAllowedUrl(url, 'open');
-    } else if (parsed.hostname === 'apps.apple.com' || parsed.hostname.endsWith('.apple.com')) {
-      /* App Store odkaz */
-    } else {
-      assertAllowedUrl(url, 'open', CURSOR_HOSTS);
-    }
-    return shell.openExternal(parsed.href);
+    return openHttps(url);
   } catch (err) {
     throw new Error(err.message || 'Odkaz nejde otevřít.');
   }
