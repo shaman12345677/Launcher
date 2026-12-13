@@ -15,6 +15,17 @@ protocol.registerSchemesAsPrivileged([
 const dataDir = userDataDir();
 app.setName('SeznamAplikaci');
 app.setPath('userData', dataDir);
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_ID);
+}
+
+function windowIconPath() {
+  const ico = path.join(__dirname, 'build', 'icon.ico');
+  const png = path.join(__dirname, 'build', 'icon.png');
+  if (process.platform === 'win32' && fs.existsSync(ico)) return ico;
+  if (fs.existsSync(png)) return png;
+  return undefined;
+}
 
 let mainWindow = null;
 let library = null;
@@ -64,6 +75,7 @@ function createWindow() {
     minWidth: 980,
     minHeight: 640,
     title: PRODUCT_NAME,
+    icon: windowIconPath(),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#121213' : '#f5f5f7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
