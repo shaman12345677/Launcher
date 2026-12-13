@@ -270,18 +270,28 @@ async function main() {
   assert.ok(ids.includes('cz.samekt.seznam'));
   assert.ok(ids.includes('cz.samek.tiskarny'));
   const qr = catalog.find((a) => a.id === 'com.qrtext.github');
-  assert.ok(isWebApp(qr));
-  assert.equal(qr.webURL, 'https://shaman12345677.github.io/qr-text-public/');
-  const qrRow = makeRow(qr, null, { kind: 'web' });
-  assert.equal(releaseStatusText(qrRow), 'WEBOVÁ APLIKACE');
-  assert.equal(qrRow.canInstall, false);
+  assert.ok(!isWebApp(qr));
+  assert.ok((qr.exeNames || []).includes('QR Text Generator.exe'));
+  const qrRow = makeRow(qr, null, {
+    kind: 'release',
+    release: {
+      tag: 'v1.0.9',
+      assetURL:
+        'https://github.com/shaman12345677/qr-text-public/releases/download/v1.0.9/QR-Text-Generator-1.0.9-win-x64.zip',
+      sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    },
+  });
+  assert.equal(qrRow.canInstall, true);
   assert.equal(qrRow.unavailableHere, false);
+  assert.equal(qrRow.remoteVersion, '1.0.9');
   const mail = catalog.find((a) => a.id === 'cz.samekt.mail-barvy-radku');
   assert.ok(unavailableHere(mail, null, { kind: 'none' }));
   assert.equal(releaseStatusText(makeRow(mail, null, { kind: 'none' })), 'JEN MACOS');
   const printers = catalog.find((a) => a.id === 'cz.samek.tiskarny');
   assert.equal(unavailableHere(printers, null, { kind: 'none' }), false);
-  assert.ok(isAllowedWebOpenURL(qr.webURL));
+  assert.ok(
+    isAllowedWebOpenURL('https://shaman12345677.github.io/qr-text-public/'),
+  );
   assert.ok(!isAllowedWebOpenURL('http://shaman12345677.github.io/qr-text-public/'));
 
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-sort-'));
