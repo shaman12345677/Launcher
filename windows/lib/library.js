@@ -27,6 +27,10 @@ function pretty(tag) {
   return stripVersion(tag);
 }
 
+function compareNames(lhs, rhs) {
+  return String(lhs || '').localeCompare(String(rhs || ''), 'cs', { sensitivity: 'base' });
+}
+
 function makeRow(app, installed, lookup) {
   const remote = lookup && lookup.kind === 'release' ? lookup.release : null;
   const updateAvailable = Boolean(
@@ -125,13 +129,17 @@ class Library {
         if (leftPin !== rightPin) return leftPin ? -1 : 1;
         switch (this.settings.sort) {
           case 'nameDesc':
-            return rhs.app.name.localeCompare(lhs.app.name, 'cs');
-          case 'updated':
-            return new Date(rhs.published || 0) - new Date(lhs.published || 0);
-          case 'frequent':
-            return (opens[rhs.app.id] || 0) - (opens[lhs.app.id] || 0);
+            return compareNames(rhs.app.name, lhs.app.name);
+          case 'updated': {
+            const byDate = new Date(rhs.published || 0) - new Date(lhs.published || 0);
+            return byDate !== 0 ? byDate : compareNames(lhs.app.name, rhs.app.name);
+          }
+          case 'frequent': {
+            const byOpens = (opens[rhs.app.id] || 0) - (opens[lhs.app.id] || 0);
+            return byOpens !== 0 ? byOpens : compareNames(lhs.app.name, rhs.app.name);
+          }
           default:
-            return lhs.app.name.localeCompare(rhs.app.name, 'cs');
+            return compareNames(lhs.app.name, rhs.app.name);
         }
       });
   }
@@ -361,6 +369,7 @@ module.exports = {
   makeRow,
   releaseStatusText,
   pretty,
+  compareNames,
   macOnly,
   isWebApp,
 };

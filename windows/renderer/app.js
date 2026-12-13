@@ -86,8 +86,8 @@ function rowById(id) {
 }
 
 function visibleRows() {
-  const ids = new Set(state.visible || []);
-  return (state.rows || []).filter((r) => ids.has(r.app.id));
+  const byId = new Map((state.rows || []).map((r) => [r.app.id, r]));
+  return (state.visible || []).map((id) => byId.get(id)).filter(Boolean);
 }
 
 function footerText() {
@@ -288,8 +288,9 @@ function noticesPanel() {
 
 function settingsPanel() {
   const s = state.settings;
-  const hidden = (state.rows || []).filter((r) => (s.hiddenIDs || []).includes(r.app.id));
-  const pinned = (state.rows || []).filter((r) => (s.pinnedIDs || []).includes(r.app.id));
+  const byName = (a, b) => String(a.app.name).localeCompare(String(b.app.name), 'cs', { sensitivity: 'base' });
+  const hidden = (state.rows || []).filter((r) => (s.hiddenIDs || []).includes(r.app.id)).sort(byName);
+  const pinned = (state.rows || []).filter((r) => (s.pinnedIDs || []).includes(r.app.id)).sort(byName);
   return `<div class="overlay" data-act="close-settings">
     <div class="panel narrow" data-stop="1">
       ${panelHead('Nastavení', 'close-settings')}

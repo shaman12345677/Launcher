@@ -36,7 +36,7 @@ const {
   isAllowedWebOpenURL,
 } = require('../lib/security');
 const { loadCatalog, isWebApp } = require('../lib/catalog');
-const { releaseStatusText, makeRow } = require('../lib/library');
+const { Library, releaseStatusText, makeRow, compareNames } = require('../lib/library');
 const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
@@ -277,6 +277,22 @@ async function main() {
   assert.equal(qrRow.canInstall, false);
   assert.ok(isAllowedWebOpenURL(qr.webURL));
   assert.ok(!isAllowedWebOpenURL('http://shaman12345677.github.io/qr-text-public/'));
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-sort-'));
+  const lib = new Library({
+    catalogRoot: path.join(__dirname, '..', '..'),
+    dataDir: tmpHome,
+    installRoot: path.join(tmpHome, 'apps'),
+  });
+  lib.persist({ sort: 'nameAsc', pinnedIDs: [] });
+  const desktopNames = lib
+    .visible()
+    .filter((r) => !r.app.appStore)
+    .map((r) => r.app.name);
+  const expectedDesktop = [...desktopNames].sort(compareNames);
+  assert.deepEqual(desktopNames, expectedDesktop);
+  assert.ok(desktopNames[0] !== 'Seznam', 'katalogové pořadí nesmí zůstat na mřížce');
+  fs.rmSync(tmpHome, { recursive: true, force: true });
 
   const swift = fs.readFileSync(path.join(__dirname, '..', '..', 'Sources', 'Catalog.swift'), 'utf8');
   const swiftIds = [...swift.matchAll(/id: "([^"]+)"/g)].map((m) => m[1]);

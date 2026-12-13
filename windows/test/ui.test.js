@@ -9,6 +9,9 @@ const mainJs = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
 const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles.css'), 'utf8');
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
 
+assert.ok(appJs.includes('state.visible'));
+assert.match(appJs, /visibleRows[\s\S]*state\.visible/);
+assert.ok(!appJs.includes('.filter((r) => ids.has(r.app.id))'));
 assert.ok(appJs.includes('function icon('), 'inline SVG helper');
 assert.ok(appJs.includes('xmlns="http://www.w3.org/2000/svg"'));
 assert.ok(!/>bell</.test(appJs), 'nesmí vypsat text bell');
