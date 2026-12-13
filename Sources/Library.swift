@@ -35,6 +35,14 @@ final class Library {
             return installed == nil || updateAvailable
         }
 
+        /// Na tomto Macu nejde nainstalovat (jen Windows / jen iPhone) — karta je zasedlá.
+        var unavailableHere: Bool {
+            if installed != nil { return false }
+            if !app.supportsMac { return true }
+            if case .release(let remote) = lookup, remote.windowsOnly { return true }
+            return false
+        }
+
         var remoteVersion: String? {
             if case .release(let remote) = lookup { return remote.tag }
             return nil
@@ -43,6 +51,7 @@ final class Library {
         /// Text stavu release pro UI (nesmí lhát „bez release“, když GitHub release existuje).
         func releaseStatusText(trashed: Bool) -> String {
             if app.storeURL != nil { return "APP STORE" }
+            if app.windowsOnly { return "JEN WINDOWS" }
             if case .release(let remote) = lookup, remote.windowsOnly {
                 return "JEN WINDOWS"
             }
@@ -69,6 +78,7 @@ final class Library {
             if app.storeURL != nil, installed == nil { return "App Store" }
             if updateAvailable { return "je novější verze" }
             if installed != nil { return "nainstalováno" }
+            if app.windowsOnly { return "jen Windows" }
             if case .release(let remote) = lookup, remote.windowsOnly { return "jen Windows" }
             if canInstall { return "k dispozici" }
             if trashed { return "je v Koši" }

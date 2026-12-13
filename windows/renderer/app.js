@@ -174,7 +174,7 @@ function card(row) {
       : row.app.repo
         ? `<button class="muted" data-act="external" data-url="https://github.com/${esc(row.app.repo)}">GITHUB ↗</button>`
         : '';
-  return `<article class="card" data-id="${esc(row.app.id)}">
+  return `<article class="card${row.unavailableHere ? ' unavailable' : ''}" data-id="${esc(row.app.id)}">
     <div class="card-top"><span class="ver">${versionLabel(row)}</span>${link}</div>
     <div class="line"></div>
     <div class="card-body">
@@ -196,7 +196,7 @@ function card(row) {
 }
 
 function tableLine(row) {
-  return `<div class="trow">
+  return `<div class="trow${row.unavailableHere ? ' unavailable' : ''}">
     <img class="glyph small" src="${iconSrc(row.app.id)}" alt="" />
     <div data-act="detail" data-id="${esc(row.app.id)}" style="cursor:pointer">
       <div style="font-weight:600">${esc(row.app.name)}</div>

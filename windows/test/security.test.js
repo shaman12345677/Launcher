@@ -36,7 +36,7 @@ const {
   isAllowedWebOpenURL,
 } = require('../lib/security');
 const { loadCatalog, isWebApp } = require('../lib/catalog');
-const { Library, releaseStatusText, makeRow, compareNames } = require('../lib/library');
+const { Library, releaseStatusText, makeRow, compareNames, unavailableHere } = require('../lib/library');
 const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
@@ -275,6 +275,12 @@ async function main() {
   const qrRow = makeRow(qr, null, { kind: 'web' });
   assert.equal(releaseStatusText(qrRow), 'WEBOVÁ APLIKACE');
   assert.equal(qrRow.canInstall, false);
+  assert.equal(qrRow.unavailableHere, false);
+  const mail = catalog.find((a) => a.id === 'cz.samekt.mail-barvy-radku');
+  assert.ok(unavailableHere(mail, null, { kind: 'none' }));
+  assert.equal(releaseStatusText(makeRow(mail, null, { kind: 'none' })), 'JEN MACOS');
+  const printers = catalog.find((a) => a.id === 'cz.samek.tiskarny');
+  assert.equal(unavailableHere(printers, null, { kind: 'none' }), false);
   assert.ok(isAllowedWebOpenURL(qr.webURL));
   assert.ok(!isAllowedWebOpenURL('http://shaman12345677.github.io/qr-text-public/'));
 

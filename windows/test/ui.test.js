@@ -22,6 +22,8 @@ assert.ok(appJs.includes("icon('star')"));
 assert.ok(appJs.includes("icon('refresh')"));
 assert.ok(appJs.includes("icon('close')"));
 assert.ok(appJs.includes('panel-close'));
+assert.ok(css.includes('.card.unavailable'));
+assert.ok(appJs.includes('unavailableHere'));
 assert.ok(css.includes('.panel-close'));
 assert.ok(css.includes('margin-left: auto'));
 assert.ok(mainJs.includes('Menu.setApplicationMenu(null)'));

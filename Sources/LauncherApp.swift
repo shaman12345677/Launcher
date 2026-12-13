@@ -532,6 +532,8 @@ struct AppCard: View {
         .background(Theme.card)
         .overlay(Rectangle().stroke(Theme.line, lineWidth: 1))
         .foregroundStyle(Theme.text)
+        .saturation(row.unavailableHere ? 0.35 : 1)
+        .opacity(row.unavailableHere ? 0.52 : 1)
     }
 
     private var versionLabel: String {
@@ -662,6 +664,8 @@ struct TableLine: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .foregroundStyle(Theme.text)
+        .saturation(row.unavailableHere ? 0.35 : 1)
+        .opacity(row.unavailableHere ? 0.52 : 1)
     }
 
     private var icon: some View {

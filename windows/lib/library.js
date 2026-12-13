@@ -31,6 +31,24 @@ function compareNames(lhs, rhs) {
   return String(lhs || '').localeCompare(String(rhs || ''), 'cs', { sensitivity: 'base' });
 }
 
+function supportsWindows(app) {
+  if (isWebApp(app)) return true;
+  const platforms = Array.isArray(app?.platforms) ? app.platforms : [];
+  if (!platforms.length) return true;
+  return platforms.includes('windows');
+}
+
+function unavailableHere(app, installed, lookup) {
+  if (installed) return false;
+  if (isWebApp(app)) return false;
+  if (!supportsWindows(app)) return true;
+  if (lookup?.kind === 'release' && lookup.release?.macOnly && !lookup.release?.assetURL) {
+    return true;
+  }
+  if (app.appStore) return true;
+  return false;
+}
+
 function makeRow(app, installed, lookup) {
   const remote = lookup && lookup.kind === 'release' ? lookup.release : null;
   const updateAvailable = Boolean(
@@ -51,6 +69,7 @@ function makeRow(app, installed, lookup) {
     progress: null,
     updateAvailable,
     canInstall,
+    unavailableHere: unavailableHere(app, installed, lookup),
     remoteVersion: remote ? pretty(remote.tag) : null,
     published: remote?.published || null,
   };
@@ -60,6 +79,11 @@ function releaseStatusText(row, { trashed = false } = {}) {
   if (isWebApp(row.app)) return 'WEBOVÁ APLIKACE';
   if (row.app.storeURL) return 'APP STORE';
   if (row.app.appStore && !row.app.repo) return 'JEŠTĚ NENÍ VYDÁNO';
+  if (!supportsWindows(row.app)) {
+    const platforms = Array.isArray(row.app.platforms) ? row.app.platforms : [];
+    if (platforms.includes('ios') && !platforms.includes('macos')) return 'JEN IPHONE';
+    return 'JEN MACOS';
+  }
   if (row.lookup?.kind === 'release' && row.lookup.release?.macOnly && !row.lookup.release?.assetURL) {
     return 'JEN MACOS';
   }
@@ -370,6 +394,8 @@ module.exports = {
   releaseStatusText,
   pretty,
   compareNames,
+  supportsWindows,
+  unavailableHere,
   macOnly,
   isWebApp,
 };

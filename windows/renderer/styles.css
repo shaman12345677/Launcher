@@ -132,6 +132,10 @@ input { font: inherit; color: inherit; }
   display: flex;
   flex-direction: column;
 }
+.card.unavailable, .trow.unavailable {
+  opacity: 0.48;
+  filter: grayscale(0.4);
+}
 .card-top {
   display: flex;
   justify-content: space-between;
