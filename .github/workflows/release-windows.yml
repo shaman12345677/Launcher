@@ -123,13 +123,7 @@ jobs:
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
             if ($pushed -match '^v\d+\.\d+\.\d+$' -or $pushed -match '^win-release-') {
-              $notes = @"
-Windows x64 a arm64 (Electron): NSIS installer (`*-win-*-setup.exe`) nebo portable zip.
-
-Mac notarizované DMG/ZIP doplní Mac build (až budou hotové). SHA256SUMS sloučí Mac i Windows.
-
-Binárky Windows nejsou code-signed — SmartScreen může varovat; Další informace → Přesto spustit.
-"@
+              $notes = "Windows x64/arm64 (NSIS + portable). Mac DMG/ZIP doplní Mac build. SHA256SUMS sloučí Mac i Windows. Windows bez code-sign — SmartScreen může varovat."
               gh release create $tag --repo "${{ github.repository }}" --title "Seznam Aplikací $($tag.TrimStart('v'))" --notes $notes
             } else {
               throw "Release $tag neexistuje — nevytvářím nový latest."
