@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existující GitHub release tag (např. v1.0.5). Prázdné = tag z push."
+        description: "Existující GitHub release tag (např. v1.0.6). Prázdné = tag z push."
         required: false
 
 permissions:
@@ -86,29 +86,31 @@ jobs:
             windows/dist/SeznamAplikaci-*-win-*-setup.exe
             windows/dist/SeznamAplikaci-*-win-*-portable.zip
             windows/dist/SHA256SUMS-windows.txt
-      - name: Publish to existing GitHub Release
+      - name: Publish to GitHub Release
         if: github.event_name == 'push' || inputs.tag != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Mac řádky na v1.0.5 — nesmí se změnit.
-          MAC_ZIP_SHA256: "3395facf54af543a18a27bb5ff8e86055ef4740bcafba7c0deda581cb278d21b"
-          MAC_DMG_SHA256: "55ab927ddd418fb500f112115b7518bcad1180cc1bc14eeec3fe13002a950e2a"
         run: |
           $pushed = $env:GITHUB_REF_NAME
           $tag = "${{ inputs.tag }}"
+          $pkg = Get-Content (Join-Path $pwd "package.json") -Raw | ConvertFrom-Json
+          $pkgVer = [string]$pkg.version
           if (-not $tag) {
             if ($pushed -match '^win-release-') {
-              $tag = "v1.0.5"
+              $tag = "v$pkgVer"
             } elseif ($pushed -match '^v\d+\.\d+\.\d+$') {
               $tag = $pushed
             } else {
-              $tag = "v1.0.5"
+              $tag = "v$pkgVer"
             }
           }
-          Write-Host "Cílový release: $tag (trigger $pushed)"
+          Write-Host "Cílový release: $tag (trigger $pushed, package $pkgVer)"
           if ($pushed -match '^win-release-' -and $tag -eq $pushed) {
             throw "win-release-* nesmí založit vlastní latest release."
+          }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Neočekávaný release tag: $tag"
           }
 
           $dist = Join-Path $pwd "dist"
@@ -118,25 +120,51 @@ jobs:
           } | ForEach-Object { $_.FullName })
           if ($files.Count -lt 2) { throw "Chybí Windows artefakty k nahrání." }
 
-          gh release view $tag --repo "${{ github.repository }}"
+          gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
-            throw "Release $tag neexistuje — nevytvářím nový latest."
+            if ($pushed -match '^v\d+\.\d+\.\d+$' -or $pushed -match '^win-release-') {
+              $notes = @"
+Windows x64 a arm64 (Electron): NSIS installer (`*-win-*-setup.exe`) nebo portable zip.
+
+Mac notarizované DMG/ZIP doplní Mac build (až budou hotové). SHA256SUMS sloučí Mac i Windows.
+
+Binárky Windows nejsou code-signed — SmartScreen může varovat; Další informace → Přesto spustit.
+"@
+              gh release create $tag --repo "${{ github.repository }}" --title "Seznam Aplikací $($tag.TrimStart('v'))" --notes $notes
+            } else {
+              throw "Release $tag neexistuje — nevytvářím nový latest."
+            }
           }
 
           $dl = Join-Path $env:TEMP "launcher-sums"
           New-Item -ItemType Directory -Force -Path $dl | Out-Null
-          gh release download $tag --repo "${{ github.repository }}" --pattern SHA256SUMS --dir $dl --clobber
           $existing = Join-Path $dl "SHA256SUMS"
-          if (-not (Test-Path $existing)) { throw "Na $tag chybí SHA256SUMS (Mac)." }
-          Copy-Item $existing $merged -Force
+          gh release download $tag --repo "${{ github.repository }}" --pattern SHA256SUMS --dir $dl --clobber 2>$null
+          if (Test-Path $existing) {
+            Copy-Item $existing $merged -Force
+            $before = Get-Content -Raw $merged
+          } else {
+            New-Item -ItemType File -Path $merged -Force | Out-Null
+            $before = ""
+          }
           node .\scripts\sha256sums.js $merged @files
           Get-Content $merged
 
-          $text = Get-Content -Raw $merged
-          if ($text -notmatch $env:MAC_ZIP_SHA256) { throw "Mac ZIP hash zmizel nebo se změnil." }
-          if ($text -notmatch $env:MAC_DMG_SHA256) { throw "Mac DMG hash zmizel nebo se změnil." }
-          if ($text -notmatch 'SeznamAplikaci-1\.0\.5-notarized\.zip') { throw "Chybí Mac ZIP v SHA256SUMS." }
-          if ($text -notmatch 'SeznamAplikaci-1\.0\.5-notarized\.dmg') { throw "Chybí Mac DMG v SHA256SUMS." }
+          # Pokud už na releasu jsou Mac řádky, nesmí se při sloučení ztratit.
+          if ($before -match 'notarized\.(dmg|zip)') {
+            $after = Get-Content -Raw $merged
+            if ($before -match '(?m)^([0-9a-f]{64})\s+(\S*notarized\.zip)\s*$') {
+              $macZipLine = $Matches[0]
+              if ($after -notmatch [regex]::Escape($Matches[1])) {
+                throw "Mac ZIP hash zmizel ze SHA256SUMS."
+              }
+            }
+            if ($before -match '(?m)^([0-9a-f]{64})\s+(\S*notarized\.dmg)\s*$') {
+              if ($after -notmatch [regex]::Escape($Matches[1])) {
+                throw "Mac DMG hash zmizel ze SHA256SUMS."
+              }
+            }
+          }
 
           gh release upload $tag @files $merged --repo "${{ github.repository }}" --clobber
-          Write-Host "Nahráno na $tag (Mac assety se nepřepisují kromě sloučeného SHA256SUMS)."
+          Write-Host "Nahráno na $tag (existující Mac assety se nepřepisují; SHA256SUMS sloučen)."

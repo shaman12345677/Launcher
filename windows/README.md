@@ -29,7 +29,7 @@ Windows exe **nejsou Authenticode podepsané** — uživatel zatím nemá kódov
 Postup: **Další informace** → **Přesto spustit**. Hash z `SHA256SUMS` na GitHub Release ověřte před spuštěním:
 
 ```powershell
-Get-FileHash .\SeznamAplikaci-1.0.5-win-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\SeznamAplikaci-1.0.6-win-x64-setup.exe -Algorithm SHA256
 ```
 
 Až bude certifikát, doplní se `CSC_LINK` / `CSC_KEY_PASSWORD` do Actions secrets a `forceCodeSigning` se zapne. Do té doby workflow nastavuje `CSC_IDENTITY_AUTO_DISCOVERY=false`.
