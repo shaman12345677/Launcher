@@ -32,6 +32,12 @@ assert.ok(mainJs.includes('setAppUserModelId'));
 assert.ok(fs.existsSync(path.join(__dirname, '..', 'build', 'icon.ico')));
 assert.ok(fs.existsSync(path.join(__dirname, '..', 'build', 'icon.png')));
 assert.equal(pkg.build.win.icon, 'build/icon.ico');
+assert.equal(
+  pkg.build.win.signAndEditExecutable,
+  true,
+  'bez rcedit zůstane v .exe výchozí Electron ikona (zástupce na ploše)',
+);
+assert.equal(pkg.build.nsis.installerIcon, 'build/icon.ico');
 assert.ok(mainJs.includes('autoHideMenuBar: true'));
 assert.ok(!mainJs.includes('buildMenu'));
 

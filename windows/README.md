@@ -65,3 +65,5 @@ Artefakty:
 - `SHA256SUMS`
 
 Portable zip rozbal a spusť `Seznam Aplikací.exe`. Instalátor je NSIS **per-machine** (Program Files, UAC při instalaci launcheru).
+
+Ikona zástupce na ploše bere resource z `.exe` — `win.signAndEditExecutable` musí zůstat zapnuté (rcedit zapíše `build/icon.ico` do exe; podpis kódu pořád není povinný).

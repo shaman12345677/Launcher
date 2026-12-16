@@ -53,12 +53,20 @@
       {
         "from": "../Resources/shots",
         "to": "shots"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
       }
     ],
     "win": {
       "icon": "build/icon.ico",
       "artifactName": "SeznamAplikaci-${version}-win-${arch}-portable.${ext}",
-      "signAndEditExecutable": false,
+      "signAndEditExecutable": true,
       "target": [
         {
           "target": "nsis",

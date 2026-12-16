@@ -20,10 +20,19 @@ if (process.platform === 'win32') {
 }
 
 function windowIconPath() {
-  const ico = path.join(__dirname, 'build', 'icon.ico');
-  const png = path.join(__dirname, 'build', 'icon.png');
-  if (process.platform === 'win32' && fs.existsSync(ico)) return ico;
-  if (fs.existsSync(png)) return png;
+  const candidates = [
+    path.join(__dirname, 'build', 'icon.ico'),
+    path.join(__dirname, 'build', 'icon.png'),
+  ];
+  if (app.isPackaged) {
+    candidates.unshift(
+      path.join(process.resourcesPath, 'icon.ico'),
+      path.join(process.resourcesPath, 'icon.png'),
+    );
+  }
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
   return undefined;
 }
 
