@@ -40,5 +40,18 @@ assert.equal(
 assert.equal(pkg.build.nsis.installerIcon, 'build/icon.ico');
 assert.ok(mainJs.includes('autoHideMenuBar: true'));
 assert.ok(!mainJs.includes('buildMenu'));
+assert.ok(appJs.includes('seznam://icons/'), 'katalogové ikony z embedded Resources/icons');
+
+const catalog = JSON.parse(
+  fs.readFileSync(path.join(__dirname, '..', '..', 'catalog', 'apps.json'), 'utf8'),
+);
+const iconsDir = path.join(__dirname, '..', '..', 'Resources', 'icons');
+for (const app of catalog.apps) {
+  const iconPath = path.join(iconsDir, `${app.id}.png`);
+  assert.ok(fs.existsSync(iconPath), `chybí ikona ${app.id}.png`);
+  assert.ok(fs.statSync(iconPath).size > 1000, `ikona ${app.id}.png je prázdná`);
+}
+assert.ok(fs.statSync(path.join(__dirname, '..', 'build', 'icon.ico')).size > 10_000);
+assert.ok(fs.statSync(path.join(__dirname, '..', '..', 'Resources', 'AppIcon.icns')).size > 10_000);
 
 console.log('test-ui: OK');
