@@ -278,8 +278,10 @@ ipcMain.handle('library:open', async (_e, id) => {
 
 ipcMain.handle('library:uninstall', async (_e, id) => {
   const row = library.rows.find((r) => r.app.id === id);
-  const dir = row ? path.join(library.installRoot, id) : null;
-  if (dir && fs.existsSync(dir) && shell.trashItem) {
+  const root = row?.installed?.installRoot || library.installRoot;
+  const dir = row ? path.join(root, id) : null;
+  // Koš přes shell funguje u per-user AppData; Program Files potřebuje elevaci.
+  if (dir && fs.existsSync(dir) && shell.trashItem && root === library.legacyInstallRoot) {
     try {
       await shell.trashItem(dir);
       library.reloadInstalled();
@@ -289,7 +291,12 @@ ipcMain.handle('library:uninstall', async (_e, id) => {
       /* fallback níže */
     }
   }
-  library.uninstall(id);
+  try {
+    await library.uninstall(id);
+  } catch (err) {
+    emit();
+    return { ...library.snapshot(), error: err.message };
+  }
   emit();
   return library.snapshot();
 });

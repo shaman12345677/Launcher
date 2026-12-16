@@ -9,7 +9,12 @@ const {
   macOnly,
 } = require('./security');
 const { loadCatalog, isWebApp } = require('./catalog');
-const { loadSettings, saveSettings, installRootDir } = require('./settings');
+const {
+  loadSettings,
+  saveSettings,
+  installRootDir,
+  legacyInstallRootDir,
+} = require('./settings');
 const { lookupRelease } = require('./github');
 const {
   scanInstalled,
@@ -19,6 +24,7 @@ const {
   spawnDetached,
   appDir,
   trashDir,
+  allowedRoots,
 } = require('./installer');
 const { lookupSelfUpdate, prepareSelfUpdate, launchReplacer } = require('./updater');
 const cursor = require('./cursor');
@@ -88,6 +94,7 @@ function releaseStatusText(row, { trashed = false } = {}) {
     return 'JEN MACOS';
   }
   if (row.canInstall) return 'K DISPOZICI K INSTALACI';
+  if (row.installed?.legacy) return 'NAINSTALOVÁNO (APPDATA — PŘI UPDATE DO PROGRAM FILES)';
   if (row.installed) return 'NAINSTALOVÁNO';
   if (trashed) return 'JE V KOŠI';
   switch (row.lookup?.kind) {
@@ -104,10 +111,12 @@ function releaseStatusText(row, { trashed = false } = {}) {
 }
 
 class Library {
-  constructor({ catalogRoot, dataDir, installRoot } = {}) {
+  constructor({ catalogRoot, dataDir, installRoot, legacyInstallRoot } = {}) {
     this.catalog = loadCatalog(catalogRoot);
     this.dataDir = dataDir;
     this.installRoot = installRoot || installRootDir();
+    this.legacyInstallRoot =
+      legacyInstallRoot === undefined ? legacyInstallRootDir() : legacyInstallRoot;
     this.settings = loadSettings(dataDir);
     this.rows = this.catalog.map((app) => makeRow(app, null, { kind: 'none' }));
     this.checking = false;
@@ -124,7 +133,7 @@ class Library {
   }
 
   reloadInstalled() {
-    const found = scanInstalled(this.catalog, this.installRoot);
+    const found = scanInstalled(this.catalog, this.installRoot, this.legacyInstallRoot);
     this.rows = this.rows.map((row) => {
       const installed = found[row.app.id] || null;
       const next = makeRow(row.app, installed, row.lookup);
@@ -246,6 +255,7 @@ class Library {
     this.rows[idx].busy = true;
     this.rows[idx].progress = 0;
     this.rows[idx].message = 'Stahuji…';
+    const wasLegacy = Boolean(row.installed?.legacy);
     try {
       const remote = row.lookup.release;
       const result = await installAsset({
@@ -257,6 +267,7 @@ class Library {
         version: pretty(remote.tag),
         exeNames: row.app.exeNames || [],
         root: this.installRoot,
+        legacyRoot: this.legacyInstallRoot,
         onProgress: (msg, p) => {
           this.rows[idx].message = msg;
           this.rows[idx].progress = p;
@@ -269,9 +280,11 @@ class Library {
       this.rows[after].progress = null;
       this.rows[after].message = result.needsLaunchInstaller
         ? 'Balíček ověřen. Spouštím oficiální instalátor (jen ten soubor, nic dalšího).'
-        : null;
+        : wasLegacy
+          ? 'Nainstalováno do Program Files. Stará kopie v AppData byla odstraněna.'
+          : null;
       if (result.needsLaunchInstaller) {
-        launchSetup(result.url, this.installRoot);
+        launchSetup(result.url, allowedRoots(this.installRoot, this.legacyInstallRoot));
       }
       return this.snapshot();
     } catch (err) {
@@ -294,14 +307,19 @@ class Library {
     const opens = { ...(this.settings.opens || {}) };
     opens[id] = (opens[id] || 0) + 1;
     this.persist({ opens });
-    openInstalled(row.installed.url, this.installRoot);
+    openInstalled(
+      row.installed.url,
+      allowedRoots(this.installRoot, this.legacyInstallRoot),
+    );
     return { kind: 'app' };
   }
 
-  uninstall(id) {
-    const dir = appDir(id, this.installRoot);
+  async uninstall(id) {
+    const row = this.rows.find((r) => r.app.id === id);
+    const root = row?.installed?.installRoot || this.installRoot;
+    const dir = appDir(id, root);
     if (!fs.existsSync(dir)) throw new Error('Složka aplikace neexistuje.');
-    trashDir(dir, this.installRoot);
+    await trashDir(dir, root);
     const trash = { ...(this.settings.trash || {}) };
     delete trash[id];
     this.persist({ trash });

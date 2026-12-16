@@ -18,6 +18,7 @@ const {
 } = require('./security');
 const { lookupRelease, downloadToFile } = require('./github');
 const { extractZip } = require('./unzip');
+const { needsElevation, psQuote } = require('./elevate');
 
 async function lookupSelfUpdate(currentVersion, arch = currentArch()) {
   const offer = await lookupRelease(UPDATE_REPO_FULL, { arch, currentVersion });
@@ -67,6 +68,12 @@ async function prepareSelfUpdate(offer, currentExecPath) {
 function writeReplacerScript(sourceDir, targetDir, exeName) {
   const script = path.join(os.tmpdir(), `seznam-aplikaci-replace-${Date.now()}.cmd`);
   const pid = process.pid;
+  const elevate = needsElevation(targetDir);
+  const copy = elevate
+    ? [
+        `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath robocopy.exe -Verb RunAs -Wait -ArgumentList @(${psQuote(sourceDir)},${psQuote(targetDir)},'/E','/NFL','/NDL','/NJH','/NJS','/nc','/ns','/np')"`,
+      ]
+    : ['robocopy "%SRC%" "%DST%" /E /NFL /NDL /NJH /NJS /nc /ns /np'];
   const body = [
     '@echo off',
     'setlocal',
@@ -78,7 +85,7 @@ function writeReplacerScript(sourceDir, targetDir, exeName) {
     'tasklist /FI "PID eq %PID%" | find "%PID%" >nul',
     'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)',
     'timeout /t 1 /nobreak >nul',
-    'robocopy "%SRC%" "%DST%" /E /NFL /NDL /NJH /NJS /nc /ns /np',
+    ...copy,
     'start "" "%DST%\\%EXE%"',
     `del "${script}"`,
   ].join('\r\n');

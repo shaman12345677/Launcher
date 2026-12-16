@@ -225,7 +225,11 @@ function removeHint(row) {
     return 'Přesunout do Koše? V App Storu ještě není, launcher ji znovu nestáhne.';
   }
   if (row.app.storeURL) return 'Přesunout do Koše? Znovu ji vezmeš z App Storu.';
-  if (row.canInstall) return 'Přesunout do Koše? Složka je jen v %LOCALAPPDATA%\\Programs\\SeznamAplikaci.';
+  if (row.canInstall) {
+    return row.installed?.legacy
+      ? 'Přesunout do Koše? Teď leží ve staré cestě %LOCALAPPDATA%\\Programs\\SeznamAplikaci.'
+      : 'Přesunout do Koše? Složka je v %ProgramFiles%\\SeznamAplikaci (smaže se přes UAC).';
+  }
   return 'Veřejný balíček pro Windows teď není k dispozici. Po smazání ji launcher znovu nestáhne.';
 }
 
@@ -312,7 +316,7 @@ function settingsPanel() {
       <div class="group">
         <div class="section">AKTUALIZACE</div>
         <label><input type="checkbox" data-act="check-on-launch" ${s.checkOnLaunch ? 'checked' : ''} /> Kontrolovat při spuštění</label>
-        <p class="msg">Nastavení je v %APPDATA%\\SeznamAplikaci. Aplikace z katalogu se instalují do %LOCALAPPDATA%\\Programs\\SeznamAplikaci. Self-update launcheru se vypnout nedá.</p>
+        <p class="msg">Nastavení je v %APPDATA%\\SeznamAplikaci. Aplikace z katalogu se instalují do %ProgramFiles%\\SeznamAplikaci\\&lt;id&gt; (při instalaci/odinstalaci UAC). Staré kopie z %LOCALAPPDATA%\\Programs\\SeznamAplikaci launcher pořád spustí; update je přesune do Program Files. Self-update launcheru se vypnout nedá.</p>
         <p class="msg">Windows binárky zatím nejsou podepsané kódem — SmartScreen může zobrazit varování. Podrobnosti v README.</p>
         <button class="outline" data-act="check-launcher">ZKONTROLOVAT AKTUALIZACI LAUNCHERU</button>
       </div>

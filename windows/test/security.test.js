@@ -27,6 +27,7 @@ const {
   AUTH_ENV_KEYS,
   userDataDir,
   installRootDir,
+  legacyInstallRootDir,
   assertPathInside,
   assertSafeZipEntry,
   isZipSymlink,
@@ -40,6 +41,8 @@ const { Library, releaseStatusText, makeRow, compareNames, unavailableHere } = r
 const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
+const { scanInstalled, writeInstallRecord, appDir } = require('../lib/installer');
+const { needsElevation, isUnderProgramFiles } = require('../lib/elevate');
 
 function expectThrow(fn, re) {
   let threw = false;
@@ -232,10 +235,59 @@ async function main() {
 
   const dataDir = userDataDir('/tmp/home', '/tmp/AppData/Roaming');
   assert.equal(dataDir, path.join('/tmp/AppData/Roaming', 'SeznamAplikaci'));
-  const inst = installRootDir('/tmp/home', '/tmp/AppData/Local');
-  assert.equal(inst, path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci'));
+  const inst = installRootDir('/tmp/Program Files');
+  assert.equal(inst, path.join('/tmp/Program Files', 'SeznamAplikaci'));
+  const legacy = legacyInstallRootDir('/tmp/home', '/tmp/AppData/Local');
+  assert.equal(legacy, path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci'));
   assertPathInside(path.join(inst, 'cz.samek.znaky'), inst);
   expectThrow(() => assertPathInside('/etc/passwd', inst), /opouští/);
+  assert.equal(isUnderProgramFiles(path.join('C:\\Program Files', 'SeznamAplikaci', 'x')), true);
+  assert.equal(isUnderProgramFiles(path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci')), false);
+  assert.equal(needsElevation(path.join('/tmp/home', 'apps')), false);
+
+  const primaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-pf-'));
+  const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-legacy-'));
+  const sampleId = 'com.samek.znaky';
+  const legacyDir = appDir(sampleId, legacyRoot);
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'Znaky.exe'), 'fake');
+  writeInstallRecord(legacyDir, {
+    id: sampleId,
+    name: 'Znaky',
+    version: '1.0.5',
+    exe: 'Znaky.exe',
+    installedAt: new Date().toISOString(),
+    kind: 'portable',
+  });
+  const scanned = scanInstalled(
+    [{ id: sampleId, name: 'Znaky' }],
+    primaryRoot,
+    legacyRoot,
+  );
+  assert.equal(scanned[sampleId].legacy, true);
+  assert.equal(scanned[sampleId].installRoot, legacyRoot);
+  assert.equal(
+    releaseStatusText(makeRow({ id: sampleId, name: 'Znaky', platforms: ['windows'] }, scanned[sampleId], { kind: 'none' })),
+    'NAINSTALOVÁNO (APPDATA — PŘI UPDATE DO PROGRAM FILES)',
+  );
+  const primaryDir = appDir(sampleId, primaryRoot);
+  fs.mkdirSync(primaryDir, { recursive: true });
+  fs.writeFileSync(path.join(primaryDir, 'Znaky.exe'), 'new');
+  writeInstallRecord(primaryDir, {
+    id: sampleId,
+    name: 'Znaky',
+    version: '1.0.6',
+    exe: 'Znaky.exe',
+    installedAt: new Date().toISOString(),
+    kind: 'portable',
+  });
+  const preferPrimary = scanInstalled(
+    [{ id: sampleId, name: 'Znaky' }],
+    primaryRoot,
+    legacyRoot,
+  );
+  assert.equal(preferPrimary[sampleId].legacy, false);
+  assert.equal(preferPrimary[sampleId].version, '1.0.6');
 
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-zip-'));
   assertSafeZipEntry('Seznam Aplikací/Seznam Aplikací.exe', dest);

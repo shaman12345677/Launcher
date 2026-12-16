@@ -2,7 +2,13 @@
 
 const fs = require('fs');
 const path = require('path');
-const { userDataDir, installRootDir, assertPathInside } = require('./security');
+const {
+  userDataDir,
+  installRootDir,
+  legacyInstallRootDir,
+  assertPathInside,
+} = require('./security');
+const { needsElevation } = require('./elevate');
 
 const DEFAULTS = {
   hiddenIDs: [],
@@ -50,6 +56,10 @@ function saveSettings(partial, dataDir = userDataDir()) {
 }
 
 function ensureInstallRoot(root = installRootDir()) {
+  if (needsElevation(root)) {
+    // Program Files vytváří elevovaný helper až při instalaci appky.
+    return root;
+  }
   fs.mkdirSync(root, { recursive: true });
   return root;
 }
@@ -62,4 +72,5 @@ module.exports = {
   ensureInstallRoot,
   userDataDir,
   installRootDir,
+  legacyInstallRootDir,
 };

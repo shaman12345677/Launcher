@@ -10,4 +10,4 @@ Launcher vlastních aplikací. Katalog a aktualizace z anonymních veřejných G
 Sdílený katalog: `catalog/apps.json`.
 
 - macOS: viz `build.sh`, notarizace volitelně přes `CODESIGN_IDENTITY` / `NOTARY_PROFILE`.
-- Windows: `windows/README.md` — **SmartScreen** (zatím bez podpisu kódu), cesty `%APPDATA%\SeznamAplikaci` a `%LOCALAPPDATA%\Programs\SeznamAplikaci`, release tagem `v*`.
+- Windows: `windows/README.md` — **SmartScreen** (zatím bez podpisu kódu), nastavení `%APPDATA%\SeznamAplikaci`, instalace app i NSIS do `%ProgramFiles%\SeznamAplikaci`, release tagem `v*`.

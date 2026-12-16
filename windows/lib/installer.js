@@ -10,6 +10,7 @@ const {
   sha256File,
   requireMatchingSha256,
   installRootDir,
+  legacyInstallRootDir,
   assertPathInside,
   findMainExecutable,
   cleanProcessEnv,
@@ -18,6 +19,11 @@ const {
 const { downloadToFile } = require('./github');
 const { extractZip } = require('./unzip');
 const { ensureInstallRoot } = require('./settings');
+const {
+  needsElevation,
+  elevateReplaceDirectory,
+  elevateRemoveDirectory,
+} = require('./elevate');
 
 function appDir(id, root = installRootDir()) {
   if (!id || /[\\/\0]/.test(id) || id.includes('..')) {
@@ -26,6 +32,26 @@ function appDir(id, root = installRootDir()) {
   const dir = path.join(root, id);
   assertPathInside(dir, root);
   return dir;
+}
+
+function allowedRoots(primary = installRootDir(), legacy = legacyInstallRootDir()) {
+  const roots = [primary];
+  if (legacy && path.resolve(legacy) !== path.resolve(primary)) {
+    roots.push(legacy);
+  }
+  return roots;
+}
+
+function assertInsideAny(target, roots) {
+  const list = Array.isArray(roots) ? roots : [roots];
+  for (const root of list) {
+    try {
+      return assertPathInside(target, root);
+    } catch {
+      /* try next */
+    }
+  }
+  throw new Error('Cesta opouští povolený adresář launcheru.');
 }
 
 function readInstallRecord(id, root = installRootDir()) {
@@ -38,37 +64,81 @@ function readInstallRecord(id, root = installRootDir()) {
     const exe = rec.exe ? path.join(dir, rec.exe) : null;
     if (exe && fs.existsSync(exe)) {
       assertPathInside(exe, dir);
-      return { ...rec, url: exe, dir };
+      return { ...rec, url: exe, dir, installRoot: root };
     }
-    if (rec.exe) return { ...rec, url: null, dir };
-    return { ...rec, url: null, dir };
+    if (rec.exe) return { ...rec, url: null, dir, installRoot: root };
+    return { ...rec, url: null, dir, installRoot: root };
   } catch {
     return null;
   }
 }
 
 function writeInstallRecord(dir, record) {
-  assertPathInside(dir, installRootDir());
   const file = path.join(dir, 'install.json');
   assertPathInside(file, dir);
   fs.writeFileSync(file, JSON.stringify(record, null, 2), 'utf8');
 }
 
-function scanInstalled(catalog, root = installRootDir()) {
+function scanInstalled(
+  catalog,
+  root = installRootDir(),
+  legacyRoot = legacyInstallRootDir(),
+) {
   const found = {};
-  if (!fs.existsSync(root)) return found;
   for (const app of catalog) {
-    const rec = readInstallRecord(app.id, root);
-    if (rec?.url) {
+    const primary = fs.existsSync(root) ? readInstallRecord(app.id, root) : null;
+    if (primary?.url) {
       found[app.id] = {
         bundleID: app.id,
-        name: rec.name || app.name,
-        version: rec.version || '?',
-        url: rec.url,
+        name: primary.name || app.name,
+        version: primary.version || '?',
+        url: primary.url,
+        installRoot: root,
+        legacy: false,
+      };
+      continue;
+    }
+    if (!legacyRoot || path.resolve(legacyRoot) === path.resolve(root)) continue;
+    const legacy = fs.existsSync(legacyRoot) ? readInstallRecord(app.id, legacyRoot) : null;
+    if (legacy?.url) {
+      found[app.id] = {
+        bundleID: app.id,
+        name: legacy.name || app.name,
+        version: legacy.version || '?',
+        url: legacy.url,
+        installRoot: legacyRoot,
+        legacy: true,
       };
     }
   }
   return found;
+}
+
+function removeLegacyApp(id, legacyRoot = legacyInstallRootDir()) {
+  if (!legacyRoot || !id) return;
+  let dir;
+  try {
+    dir = appDir(id, legacyRoot);
+  } catch {
+    return;
+  }
+  if (fs.existsSync(dir)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function placeInstalledTree(stageDir, destDir, root) {
+  assertPathInside(destDir, root);
+  if (needsElevation(root)) {
+    await elevateReplaceDirectory(stageDir, destDir);
+    return;
+  }
+  ensureInstallRoot(root);
+  if (fs.existsSync(destDir)) {
+    fs.rmSync(destDir, { recursive: true, force: true });
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  copyTree(stageDir, destDir);
 }
 
 async function installAsset({
@@ -82,6 +152,7 @@ async function installAsset({
   extraHosts = [],
   onProgress = () => {},
   root = installRootDir(),
+  legacyRoot = legacyInstallRootDir(),
 }) {
   if (!sha256) {
     throw new Error('Release postrádá SHA-256. Bez ověření hash instalaci odmítám.');
@@ -97,62 +168,61 @@ async function installAsset({
     const actual = await sha256File(packagePath);
     requireMatchingSha256(actual, sha256, assetName);
 
-    const dest = appDir(id, ensureInstallRoot(root));
-    if (fs.existsSync(dest)) {
-      fs.rmSync(dest, { recursive: true, force: true });
-    }
-    fs.mkdirSync(dest, { recursive: true });
-    assertPathInside(dest, root);
+    const dest = appDir(id, root);
+    const stage = path.join(work, 'stage');
+    fs.mkdirSync(stage, { recursive: true });
 
     const lower = assetName.toLowerCase();
     let exeRel = null;
+    let kind = 'portable';
+    let needsLaunchInstaller = false;
+
     if (lower.endsWith('.zip')) {
-      onProgress('Rozbaluji…', 0.95);
+      onProgress(
+        needsElevation(root) ? 'Připravuji instalaci (UAC)…' : 'Rozbaluji…',
+        0.95,
+      );
       const unpack = path.join(work, 'unpack');
       await extractZip(packagePath, unpack);
-      copyTree(unpack, dest);
-      const exe = findMainExecutable(dest, exeNames);
+      copyTree(unpack, stage);
+      const exe = findMainExecutable(stage, exeNames);
       if (!exe) {
         throw new Error('V balíčku není spustitelný .exe.');
       }
-      exeRel = path.relative(dest, exe);
+      exeRel = path.relative(stage, exe);
     } else if (lower.endsWith('.exe') || lower.endsWith('.msi')) {
-      const copied = path.join(dest, assetName);
+      const copied = path.join(stage, assetName);
       fs.copyFileSync(packagePath, copied);
       exeRel = assetName;
-      writeInstallRecord(dest, {
-        id,
-        name,
-        version,
-        exe: exeRel,
-        installedAt: new Date().toISOString(),
-        kind: lower.endsWith('.msi') ? 'msi' : 'installer-or-portable-exe',
-      });
-      return {
-        bundleID: id,
-        name,
-        version,
-        url: copied,
-        needsLaunchInstaller: /setup|nsis|installer/i.test(assetName) || lower.endsWith('.msi'),
-      };
+      kind = lower.endsWith('.msi') ? 'msi' : 'installer-or-portable-exe';
+      needsLaunchInstaller = /setup|nsis|installer/i.test(assetName) || lower.endsWith('.msi');
+      onProgress(needsElevation(root) ? 'Zapisuji do Program Files (UAC)…' : 'Instaluji…', 0.95);
     } else {
       throw new Error('Nepodporovaný typ balíčku.');
     }
 
-    writeInstallRecord(dest, {
+    writeInstallRecord(stage, {
       id,
       name,
       version,
       exe: exeRel,
       installedAt: new Date().toISOString(),
-      kind: 'portable',
+      kind,
     });
+
+    if (needsElevation(root) && lower.endsWith('.zip')) {
+      onProgress('Zapisuji do Program Files (UAC)…', 0.97);
+    }
+    await placeInstalledTree(stage, dest, root);
+    removeLegacyApp(id, legacyRoot);
+
     return {
       bundleID: id,
       name,
       version,
       url: path.join(dest, exeRel),
-      needsLaunchInstaller: false,
+      installRoot: root,
+      needsLaunchInstaller,
     };
   } finally {
     try {
@@ -183,8 +253,8 @@ function copyTree(src, dest) {
   }
 }
 
-function openInstalled(exePath, root = installRootDir()) {
-  assertPathInside(exePath, root);
+function openInstalled(exePath, roots = allowedRoots()) {
+  assertInsideAny(exePath, roots);
   if (!fs.existsSync(exePath)) {
     throw new Error('Aplikace už na disku není.');
   }
@@ -213,15 +283,20 @@ function spawnDetached(exePath) {
   child.unref();
 }
 
-function launchSetup(exePath, root = installRootDir()) {
-  assertPathInside(exePath, root);
+function launchSetup(exePath, roots = allowedRoots()) {
+  assertInsideAny(exePath, roots);
   spawnDetached(exePath);
 }
 
-function trashDir(dir, root = installRootDir()) {
+async function trashDir(dir, root = installRootDir()) {
   assertPathInside(dir, root);
-  if (dir === root) {
+  if (dir === root || path.resolve(dir) === path.resolve(root)) {
     throw new Error('Nelze smazat kořen instalační složky.');
+  }
+  if (!fs.existsSync(dir)) return;
+  if (needsElevation(root)) {
+    await elevateRemoveDirectory(dir);
+    return;
   }
   fs.rmSync(dir, { recursive: true, force: true });
 }
@@ -230,9 +305,12 @@ const LAUNCHER_ID = APP_ID;
 
 module.exports = {
   appDir,
+  allowedRoots,
+  assertInsideAny,
   readInstallRecord,
   writeInstallRecord,
   scanInstalled,
+  removeLegacyApp,
   installAsset,
   copyTree,
   openInstalled,

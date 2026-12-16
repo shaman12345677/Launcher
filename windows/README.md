@@ -12,7 +12,8 @@ Sdílený katalog je `catalog/apps.json` (id musí sedět se `Sources/Catalog.sw
 - Fallback `https://github.com/<repo>/releases/latest` → redirect na tag (finální URL znovu na allowlistu)
 - **Povinný SHA256SUMS** (nebo sidecar `*.sha256`) před instalací i self-update
 - Bezpečné rozbalení ZIP (zip-slip / symlink zakázány)
-- Instalace katalogových app do `%LOCALAPPDATA%\Programs\SeznamAplikaci\<id>\`
+- Instalace katalogových app do `%ProgramFiles%\SeznamAplikaci\<id>\` (při zápisu UAC)
+- Staré instalace z `%LOCALAPPDATA%\Programs\SeznamAplikaci\` launcher pořád spustí; update je přesune do Program Files
 - Nastavení v `%APPDATA%\SeznamAplikaci\`
 - Self-update launcheru ze stejného repa (`shaman12345677/Launcher`)
 - Cursor z oficiálního API (allowlist CDN; Cursor nepublikuje SHA256SUMS)
@@ -63,4 +64,4 @@ Artefakty:
 - `SeznamAplikaci-<ver>-win-arm64-portable.zip`
 - `SHA256SUMS`
 
-Portable zip rozbal a spusť `Seznam Aplikací.exe`. Instalátor je NSIS per-user (bez admina).
+Portable zip rozbal a spusť `Seznam Aplikací.exe`. Instalátor je NSIS **per-machine** (Program Files, UAC při instalaci launcheru).

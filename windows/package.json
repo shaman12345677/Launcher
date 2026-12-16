@@ -12,7 +12,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --check main.js && node --check preload.js && node --check renderer/app.js && node --check lib/security.js && node --check lib/github.js && node --check lib/updater.js && node --check lib/installer.js && node --check lib/library.js && node --check lib/unzip.js && node --check lib/catalog.js && node --check lib/settings.js && node --check lib/cursor.js && node test/security.test.js && node test/github-headers.test.js && node test/ui.test.js",
+    "test": "node --check main.js && node --check preload.js && node --check renderer/app.js && node --check lib/security.js && node --check lib/github.js && node --check lib/updater.js && node --check lib/installer.js && node --check lib/elevate.js && node --check lib/library.js && node --check lib/unzip.js && node --check lib/catalog.js && node --check lib/settings.js && node --check lib/cursor.js && node test/security.test.js && node test/github-headers.test.js && node test/ui.test.js",
     "dist": "electron-builder --win nsis zip --x64 --arm64 --publish never"
   },
   "dependencies": {
@@ -75,7 +75,8 @@
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,

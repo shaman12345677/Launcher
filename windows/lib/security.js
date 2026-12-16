@@ -367,12 +367,30 @@ function userDataDir(home = os.homedir(), appData = process.env.APPDATA) {
   return path.join(home, '.config', 'SeznamAplikaci');
 }
 
-function installRootDir(home = os.homedir(), localAppData = process.env.LOCALAPPDATA) {
+/** Program Files (x64) — nové instalace katalogových app i NSIS launcheru. */
+function programFilesRoot(
+  programFiles = process.env.ProgramW6432 || process.env.PROGRAMFILES,
+) {
+  if (programFiles) return programFiles;
+  if (process.platform === 'win32') return 'C:\\Program Files';
+  return null;
+}
+
+function installRootDir(programFiles = programFilesRoot()) {
+  if (programFiles) return path.join(programFiles, 'SeznamAplikaci');
+  if (process.platform === 'win32') {
+    return path.join('C:\\Program Files', 'SeznamAplikaci');
+  }
+  return path.join(os.homedir(), '.local', 'share', 'SeznamAplikaci');
+}
+
+/** Starší per-user cesta z 1.0.5 — pořád čteme/spouštíme, dokud uživatel nepřeinstaluje. */
+function legacyInstallRootDir(home = os.homedir(), localAppData = process.env.LOCALAPPDATA) {
   if (localAppData) return path.join(localAppData, 'Programs', 'SeznamAplikaci');
   if (process.platform === 'win32') {
     return path.join(home, 'AppData', 'Local', 'Programs', 'SeznamAplikaci');
   }
-  return path.join(home, '.local', 'share', 'SeznamAplikaci');
+  return path.join(home, 'AppData', 'Local', 'Programs', 'SeznamAplikaci');
 }
 
 function assertPathInside(target, root) {
@@ -512,7 +530,9 @@ module.exports = {
   assertNoAuthHeaders,
   cleanProcessEnv,
   userDataDir,
+  programFilesRoot,
   installRootDir,
+  legacyInstallRootDir,
   assertPathInside,
   assertSafeZipEntry,
   isZipSynlink: isZipSymlink,
