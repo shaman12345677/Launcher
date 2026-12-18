@@ -268,24 +268,96 @@ function openInstalled(exePath, roots = allowedRoots()) {
   child.unref();
 }
 
+function clearZoneIdentifier(filePath) {
+  if (process.platform !== 'win32' || !filePath) return;
+  try {
+    fs.unlinkSync(`${filePath}:Zone.Identifier`);
+  } catch {
+    /* no Mark-of-the-Web or ADS unsupported */
+  }
+}
+
+/**
+ * Copy installer out of %TEMP% — CreateProcess on freshly downloaded Temp exes
+ * often returns EACCES (Defender / MOTW / Attachment Execution).
+ */
+function stageUpdateExecutable(exePath) {
+  const base =
+    process.env.LOCALAPPDATA || path.join(require('os').homedir(), 'AppData', 'Local');
+  const dir = path.join(base, 'SeznamAplikaci', 'pending-update');
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, path.basename(exePath));
+  fs.copyFileSync(exePath, dest);
+  clearZoneIdentifier(dest);
+  return dest;
+}
+
+/**
+ * Launch a downloaded .exe. On Windows use PowerShell Start-Process (ShellExecute)
+ * instead of spawn(exe) — Node CreateProcess on Temp downloads hits EACCES.
+ * Returns a Promise that resolves once the launcher process has started.
+ */
 function spawnDetached(exePath) {
   if (!exePath || !fs.existsSync(exePath)) {
-    throw new Error('Spouštěný soubor neexistuje.');
+    return Promise.reject(new Error('Spouštěný soubor neexistuje.'));
   }
-  const child = spawn(exePath, [], {
-    detached: true,
-    stdio: 'ignore',
-    cwd: path.dirname(exePath),
-    env: cleanProcessEnv(),
-    windowsHide: false,
-    shell: false,
+  if (process.platform !== 'win32') {
+    return new Promise((resolve, reject) => {
+      const child = spawn(exePath, [], {
+        detached: true,
+        stdio: 'ignore',
+        cwd: path.dirname(exePath),
+        env: cleanProcessEnv(),
+      });
+      child.on('error', reject);
+      child.on('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    });
+  }
+
+  clearZoneIdentifier(exePath);
+  let target = exePath;
+  try {
+    target = stageUpdateExecutable(exePath);
+  } catch {
+    target = exePath;
+  }
+
+  const { psQuote } = require('./elevate');
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        `Start-Process -FilePath ${psQuote(target)}`,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: cleanProcessEnv(),
+      },
+    );
+    child.on('error', (err) => {
+      reject(new Error(`Nelze spustit instalátor (${path.basename(target)}): ${err.message}`));
+    });
+    child.on('spawn', () => {
+      child.unref();
+      resolve();
+    });
   });
-  child.unref();
 }
 
 function launchSetup(exePath, roots = allowedRoots()) {
   assertInsideAny(exePath, roots);
-  spawnDetached(exePath);
+  return spawnDetached(exePath);
 }
 
 async function trashDir(dir, root = installRootDir()) {

@@ -360,7 +360,9 @@ class Library {
       this.launcherProgress = 'PŘIPRAVUJI VÝMĚNU…';
       if (onProgress) onProgress(this.launcherProgress);
       if (prepared.kind === 'setup') {
-        spawnDetached(prepared.packagePath);
+        await spawnDetached(prepared.packagePath);
+        this.launcherProgress = 'SPOUŠTÍM INSTALÁTOR…';
+        if (onProgress) onProgress(this.launcherProgress);
         return { restart: false };
       }
       launchReplacer(prepared.payload, execPath);

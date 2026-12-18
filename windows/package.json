@@ -1,6 +1,6 @@
 {
   "name": "seznam-aplikaci",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Seznam Aplikací — launcher a seznam vlastních Windows aplikací",
   "author": "Tomáš Samek",
   "license": "UNLICENSED",
@@ -32,6 +32,7 @@
     },
     "publish": null,
     "forceCodeSigning": false,
+    "asar": false,
     "files": [
       "main.js",
       "preload.js",
