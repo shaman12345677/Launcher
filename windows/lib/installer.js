@@ -131,7 +131,7 @@ async function placeInstalledTree(stageDir, destDir, root) {
   assertPathInside(destDir, root);
   if (needsElevation(root)) {
     await elevateReplaceDirectory(stageDir, destDir);
-    return;
+    return { elevated: true, root };
   }
   ensureInstallRoot(root);
   if (fs.existsSync(destDir)) {
@@ -139,6 +139,7 @@ async function placeInstalledTree(stageDir, destDir, root) {
   }
   fs.mkdirSync(destDir, { recursive: true });
   copyTree(stageDir, destDir);
+  return { elevated: false, root };
 }
 
 async function installAsset({
@@ -153,6 +154,7 @@ async function installAsset({
   onProgress = () => {},
   root = installRootDir(),
   legacyRoot = legacyInstallRootDir(),
+  allowAppDataFallback = true,
 }) {
   if (!sha256) {
     throw new Error('Release postrádá SHA-256. Bez ověření hash instalaci odmítám.');
@@ -168,7 +170,7 @@ async function installAsset({
     const actual = await sha256File(packagePath);
     requireMatchingSha256(actual, sha256, assetName);
 
-    const dest = appDir(id, root);
+    let installRoot = root;
     const stage = path.join(work, 'stage');
     fs.mkdirSync(stage, { recursive: true });
 
@@ -179,7 +181,7 @@ async function installAsset({
 
     if (lower.endsWith('.zip')) {
       onProgress(
-        needsElevation(root) ? 'Připravuji instalaci (UAC)…' : 'Rozbaluji…',
+        needsElevation(installRoot) ? 'Připravuji instalaci (UAC)…' : 'Rozbaluji…',
         0.95,
       );
       const unpack = path.join(work, 'unpack');
@@ -196,7 +198,10 @@ async function installAsset({
       exeRel = assetName;
       kind = lower.endsWith('.msi') ? 'msi' : 'installer-or-portable-exe';
       needsLaunchInstaller = /setup|nsis|installer/i.test(assetName) || lower.endsWith('.msi');
-      onProgress(needsElevation(root) ? 'Zapisuji do Program Files (UAC)…' : 'Instaluji…', 0.95);
+      onProgress(
+        needsElevation(installRoot) ? 'Zapisuji do Program Files (UAC)…' : 'Instaluji…',
+        0.95,
+      );
     } else {
       throw new Error('Nepodporovaný typ balíčku.');
     }
@@ -210,33 +215,64 @@ async function installAsset({
       kind,
     });
 
-    if (needsElevation(root) && lower.endsWith('.zip')) {
-      onProgress('Zapisuji do Program Files (UAC)…', 0.97);
+    let dest = appDir(id, installRoot);
+    let usedFallback = false;
+    if (needsElevation(installRoot) && lower.endsWith('.zip')) {
+      onProgress('Čekám na UAC (Program Files)…', 0.97);
     }
-    await placeInstalledTree(stage, dest, root);
-    removeLegacyApp(id, legacyRoot);
+    try {
+      await placeInstalledTree(stage, dest, installRoot);
+      if (installRoot !== legacyRoot) {
+        removeLegacyApp(id, legacyRoot);
+      }
+    } catch (err) {
+      const canFallback =
+        allowAppDataFallback &&
+        needsElevation(installRoot) &&
+        legacyRoot &&
+        path.resolve(legacyRoot) !== path.resolve(installRoot);
+      if (!canFallback) throw err;
+      onProgress('UAC selhalo — instaluji do AppData…', 0.98);
+      installRoot = legacyRoot;
+      dest = appDir(id, installRoot);
+      await placeInstalledTree(stage, dest, installRoot);
+      usedFallback = true;
+    }
 
     return {
       bundleID: id,
       name,
       version,
       url: path.join(dest, exeRel),
-      installRoot: root,
+      installRoot,
       needsLaunchInstaller,
+      usedAppDataFallback: usedFallback,
     };
   } finally {
     try {
-      fs.rmSync(work, { recursive: true, force: true });
+      const { rawFs } = require('./unzip');
+      rawFs().rmSync(work, { recursive: true, force: true });
     } catch {
-      /* ignore */
+      try {
+        fs.rmSync(work, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
     }
   }
 }
 
+/**
+ * Copy extracted package trees with original-fs. Electron's patched fs treats
+ * `*.asar` as directories — readdir/copy then throws ENOENT / Invalid package
+ * (QR Text Generator and other Electron apps).
+ */
 function copyTree(src, dest) {
-  const realSrc = fs.realpathSync(src);
-  const entries = fs.readdirSync(src, { withFileTypes: true });
-  fs.mkdirSync(dest, { recursive: true });
+  const { rawFs } = require('./unzip');
+  const rfs = rawFs();
+  const realSrc = rfs.realpathSync(src);
+  const entries = rfs.readdirSync(src, { withFileTypes: true });
+  rfs.mkdirSync(dest, { recursive: true });
   for (const ent of entries) {
     const from = path.join(src, ent.name);
     const to = path.join(dest, ent.name);
@@ -245,10 +281,15 @@ function copyTree(src, dest) {
     if (ent.isSymbolicLink()) {
       throw new Error(`Balíček obsahuje symlink (zakázáno): ${ent.name}`);
     }
+    // Always copy *.asar as an opaque file (never recurse into virtual asar FS).
+    if (ent.name.toLowerCase().endsWith('.asar')) {
+      rfs.copyFileSync(from, to);
+      continue;
+    }
     if (ent.isDirectory()) {
       copyTree(from, to);
     } else {
-      fs.copyFileSync(from, to);
+      rfs.copyFileSync(from, to);
     }
   }
 }

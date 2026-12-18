@@ -29,7 +29,7 @@ Windows exe **nejsou Authenticode podepsané** — uživatel zatím nemá kódov
 Postup: **Další informace** → **Přesto spustit**. Hash z `SHA256SUMS` na GitHub Release ověřte před spuštěním:
 
 ```powershell
-Get-FileHash .\SeznamAplikaci-1.0.8-win-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\SeznamAplikaci-1.0.9-win-x64-setup.exe -Algorithm SHA256
 ```
 
 Až bude certifikát, doplní se `CSC_LINK` / `CSC_KEY_PASSWORD` do Actions secrets a `forceCodeSigning` se zapne. Do té doby workflow nastavuje `CSC_IDENTITY_AUTO_DISCOVERY=false`.
@@ -50,8 +50,8 @@ Tag spustí `.github/workflows/release-windows.yml` na **windows-latest** (Mac h
 ```bash
 git checkout cursor/security-hardening-b410   # po mergi main
 # sjednoť verzi v windows/package.json a Info.plist
-git tag v1.0.8
-git push origin v1.0.8
+git tag v1.0.9
+git push origin v1.0.9
 ```
 
 Nebo ručně: Actions → **Release Windows** → `workflow_dispatch` s tagem existujícího releasu (přihraje setup/portable a **sloučí** `SHA256SUMS` s Mac assety, nepřepíše je).

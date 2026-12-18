@@ -456,20 +456,26 @@ function findMainExecutable(root, preferredNames = []) {
   const wanted = preferredNames.map((n) => n.toLowerCase());
   const found = [];
   const stack = [root];
+  let rfs = fs;
+  try {
+    rfs = require('original-fs');
+  } catch {
+    /* node / tests */
+  }
   while (stack.length) {
     const current = stack.pop();
     let entries = [];
     try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
+      entries = rfs.readdirSync(current, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const ent of entries) {
       const full = path.join(current, ent.name);
+      // Electron reports *.asar as directories; never walk into them.
+      if (ent.name.toLowerCase().endsWith('.asar')) continue;
       if (ent.isDirectory()) {
         if (ent.name === 'node_modules' || ent.name === '$RECYCLE.BIN') continue;
-        // Electron reports *.asar as directories; never walk into them.
-        if (ent.name.toLowerCase().endsWith('.asar')) continue;
         stack.push(full);
         continue;
       }

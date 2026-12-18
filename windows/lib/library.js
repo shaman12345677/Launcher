@@ -280,9 +280,11 @@ class Library {
       this.rows[after].progress = null;
       this.rows[after].message = result.needsLaunchInstaller
         ? 'Balíček ověřen. Spouštím oficiální instalátor (jen ten soubor, nic dalšího).'
-        : wasLegacy
-          ? 'Nainstalováno do Program Files. Stará kopie v AppData byla odstraněna.'
-          : null;
+        : result.usedAppDataFallback
+          ? 'UAC pro Program Files nepřišlo — nainstalováno do AppData. Při příštím update zkus znovu (Ano v UAC).'
+          : wasLegacy
+            ? 'Nainstalováno do Program Files. Stará kopie v AppData byla odstraněna.'
+            : null;
       if (result.needsLaunchInstaller) {
         launchSetup(result.url, allowedRoots(this.installRoot, this.legacyInstallRoot));
       }

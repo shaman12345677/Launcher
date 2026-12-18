@@ -78,6 +78,13 @@ function makeStoredZip(entries) {
   const { findMainExecutable } = require('../lib/security');
   const exe = findMainExecutable(out, ['SeznamAplikaci.exe']);
   assert.equal(path.basename(exe), 'SeznamAplikaci.exe');
+
+  // installAsset path: extractZip then copyTree must survive app.asar
+  const { copyTree } = require('../lib/installer');
+  const stage = path.join(dest, 'stage');
+  copyTree(out, stage);
+  assert.ok(raw.existsSync(path.join(stage, 'resources', 'app.asar')));
+  assert.deepEqual(raw.readFileSync(path.join(stage, 'resources', 'app.asar')), payload);
   console.log('asar-extract.electron: OK');
 })().catch((err) => {
   console.error(err);

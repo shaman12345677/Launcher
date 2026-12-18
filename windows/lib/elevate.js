@@ -32,13 +32,29 @@ function needsElevation(targetPath) {
   return process.platform === 'win32' && isUnderProgramFiles(targetPath);
 }
 
+function elevateWorkDir() {
+  const base =
+    process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  const dir = path.join(base, 'SeznamAplikaci', 'elevate');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * Run a PowerShell body elevated via ProcessStartInfo Verb=runas.
+ * Nested `Start-Process -Verb RunAs` from a hidden powershell often never
+ * shows the UAC prompt and fails silently — .NET Start + UseShellExecute is reliable.
+ */
 function runElevatedPowerShell(scriptBody) {
   if (process.platform !== 'win32') {
     return Promise.reject(new Error('Elevace je jen na Windows.'));
   }
   const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const scriptPath = path.join(os.tmpdir(), `seznam-elev-${stamp}.ps1`);
-  const resultPath = path.join(os.tmpdir(), `seznam-elev-${stamp}.result`);
+  const work = elevateWorkDir();
+  const scriptPath = path.join(work, `elev-${stamp}.ps1`);
+  const resultPath = path.join(work, `elev-${stamp}.result`);
+  const launcherPath = path.join(work, `elev-${stamp}-launch.ps1`);
+
   const full = `$ErrorActionPreference = 'Stop'
 try {
 ${scriptBody}
@@ -51,21 +67,40 @@ ${scriptBody}
 `;
   fs.writeFileSync(scriptPath, full, 'utf8');
 
+  // Separate launcher so the elevated process is clearly requesting admin.
+  const launcher = `$ErrorActionPreference = 'Stop'
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = 'powershell.exe'
+$psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File ${psQuote(scriptPath)}'
+$psi.Verb = 'runas'
+$psi.UseShellExecute = $true
+try {
+  $p = [System.Diagnostics.Process]::Start($psi)
+  if ($null -eq $p) {
+    'UAC_NO_PROCESS' | Set-Content -LiteralPath ${psQuote(resultPath)} -Encoding utf8
+    exit 1
+  }
+  $p.WaitForExit()
+  exit $p.ExitCode
+} catch {
+  $msg = ($_ | Out-String)
+  if ($msg -match 'canceled|cancelled|zruš|zamítnul|The operation was canceled') {
+    'UAC_CANCELLED' | Set-Content -LiteralPath ${psQuote(resultPath)} -Encoding utf8
+  } else {
+    $msg | Set-Content -LiteralPath ${psQuote(resultPath)} -Encoding utf8
+  }
+  exit 1
+}
+`;
+  fs.writeFileSync(launcherPath, launcher, 'utf8');
+
   return new Promise((resolve, reject) => {
-    const argList = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath]
-      .map(psQuote)
-      .join(',');
+    // Visible-enough host: windowsHide false so ShellExecute/UAC can attach.
     const child = spawn(
       'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        `Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList @(${argList}) | ForEach-Object { exit $_.ExitCode }`,
-      ],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', launcherPath],
       {
-        windowsHide: true,
+        windowsHide: false,
         env: cleanProcessEnv(),
       },
     );
@@ -85,10 +120,11 @@ ${scriptBody}
         resolve();
         return;
       }
-      if (!result) {
+      if (result === 'UAC_CANCELLED' || result === 'UAC_NO_PROCESS' || !result) {
         reject(
           new Error(
-            'Zápis do Program Files vyžaduje potvrzení UAC. Dialog byl zrušen nebo elevace selhala.',
+            'Windows neukázal nebo nepotvrdil UAC pro zápis do Program Files. ' +
+              'Zkus znovu a v dialogu UAC zvol Ano. Když UAC nepřijde, nainstaluju do AppData.',
           ),
         );
         return;
@@ -97,15 +133,12 @@ ${scriptBody}
     });
 
     function cleanup() {
-      try {
-        fs.unlinkSync(scriptPath);
-      } catch {
-        /* ignore */
-      }
-      try {
-        fs.unlinkSync(resultPath);
-      } catch {
-        /* ignore */
+      for (const p of [scriptPath, resultPath, launcherPath]) {
+        try {
+          fs.unlinkSync(p);
+        } catch {
+          /* ignore */
+        }
       }
     }
   });
@@ -151,4 +184,5 @@ module.exports = {
   runElevatedPowerShell,
   elevateReplaceDirectory,
   elevateRemoveDirectory,
+  elevateWorkDir,
 };
