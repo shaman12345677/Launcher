@@ -148,7 +148,7 @@ async function main() {
     ],
     'x64',
   );
-  assert.equal(picked.name, 'SeznamAplikaci-1.0.5-win-x64-portable.zip');
+  assert.equal(picked.name, 'SeznamAplikaci-1.0.5-win-x64-setup.exe');
   assert.ok(isWindowsPackageName('Tiskarny-1.2.0-win-x64.zip'));
   assert.ok(!isWindowsPackageName('Znaky-1.0.4-macos-arm64-notarized.zip'));
   assert.ok(
@@ -195,22 +195,23 @@ async function main() {
 
   const hashes = parseSHA256Sums(
     [
-      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.6-win-x64-portable.zip',
-      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SeznamAplikaci-1.0.6-notarized.dmg',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.7-win-x64-portable.zip',
+      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  SeznamAplikaci-1.0.7-win-x64-setup.exe',
+      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SeznamAplikaci-1.0.7-notarized.dmg',
     ].join('\n'),
   );
   const offer = offerFromHashes(
     'shaman12345677/Launcher',
-    'v1.0.6',
+    'v1.0.7',
     hashes,
     'x64',
     '1.0.5',
   );
-  assert.equal(offer.assetName, 'SeznamAplikaci-1.0.6-win-x64-portable.zip');
-  assert.equal(offer.sha256, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+  assert.equal(offer.assetName, 'SeznamAplikaci-1.0.7-win-x64-setup.exe');
+  assert.equal(offer.sha256, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
   assert.equal(
     offer.assetURL,
-    'https://github.com/shaman12345677/Launcher/releases/download/v1.0.6/SeznamAplikaci-1.0.6-win-x64-portable.zip',
+    'https://github.com/shaman12345677/Launcher/releases/download/v1.0.7/SeznamAplikaci-1.0.7-win-x64-setup.exe',
   );
   assert.equal(hashForAsset(hashes, offer.assetName), offer.sha256);
   const current = offerFromHashes('shaman12345677/Launcher', 'v1.0.5', hashes, 'x64', '1.0.5');
@@ -304,6 +305,24 @@ async function main() {
   await extractZip(safeZip, extracted);
   assert.ok(fs.existsSync(path.join(extracted, 'App', 'App.exe')));
   assert.equal(fs.readFileSync(path.join(extracted, 'App', 'App.exe'), 'utf8'), 'hello');
+
+  // Self-update ZIP contains resources/app.asar — must extract as a real file
+  // (Electron's patched fs would throw "Invalid package" without original-fs).
+  const asarPayload = Buffer.from('not-a-real-asar-but-must-survive-write');
+  const asarZip = path.join(dest, 'with-asar.zip');
+  fs.writeFileSync(
+    asarZip,
+    makeStoredZip([
+      { name: 'Seznam Aplikací.exe', data: Buffer.from('exe') },
+      { name: 'resources/app.asar', data: asarPayload },
+    ]),
+  );
+  const asarOut = path.join(dest, 'asar-out');
+  await extractZip(asarZip, asarOut);
+  const asarPath = path.join(asarOut, 'resources', 'app.asar');
+  assert.ok(fs.existsSync(asarPath), 'app.asar musí existovat po extractZip');
+  assert.ok(fs.statSync(asarPath).isFile(), 'app.asar musí být soubor, ne složka');
+  assert.deepEqual(fs.readFileSync(asarPath), asarPayload);
 
   const slipZip = path.join(dest, 'slip.zip');
   fs.writeFileSync(slipZip, makeStoredZip([{ name: '../evil.exe', data: Buffer.from('nope') }]));

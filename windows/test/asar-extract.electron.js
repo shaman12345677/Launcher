@@ -1,0 +1,85 @@
+'use strict';
+
+/**
+ * Spouštět pod Electronem (patched fs):
+ *   ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron test/asar-extract.electron.js
+ * Ověří, že extractZip zvládne resources/app.asar bez "Invalid package".
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const zlib = require('zlib');
+const { extractZip } = require('../lib/unzip');
+
+function makeStoredZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const data = Buffer.from(entry.data);
+    const crc = zlib.crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc >>> 0, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    const localFile = Buffer.concat([local, name, data]);
+    localParts.push(localFile);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt32LE(crc >>> 0, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(Buffer.concat([central, name]));
+    offset += localFile.length;
+  }
+  const locals = Buffer.concat(localParts);
+  const centrals = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centrals.length, 12);
+  eocd.writeUInt32LE(locals.length, 16);
+  return Buffer.concat([locals, centrals, eocd]);
+}
+
+(async () => {
+  assert.ok(process.versions.electron, 'tento test musí běžet v Electronu');
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'asar-electron-'));
+  const payload = Buffer.alloc(4096, 0x5a);
+  const zipPath = path.join(dest, 'pack.zip');
+  fs.writeFileSync(
+    zipPath,
+    makeStoredZip([
+      { name: 'SeznamAplikaci.exe', data: Buffer.from('exe') },
+      { name: 'resources/app.asar', data: payload },
+    ]),
+  );
+  const out = path.join(dest, 'out');
+  await extractZip(zipPath, out);
+  const asar = path.join(out, 'resources', 'app.asar');
+  // Verify with original-fs — patched fs.existsSync returns false / throws on fake asar bytes.
+  const raw = require('original-fs');
+  assert.ok(raw.existsSync(asar), 'app.asar musí existovat (original-fs)');
+  assert.ok(raw.statSync(asar).isFile(), 'app.asar musí být soubor');
+  assert.deepEqual(raw.readFileSync(asar), payload);
+  // Patched fs still sees asar as dir — findMainExecutable must not crash when walking.
+  const { findMainExecutable } = require('../lib/security');
+  const exe = findMainExecutable(out, ['SeznamAplikaci.exe']);
+  assert.equal(path.basename(exe), 'SeznamAplikaci.exe');
+  console.log('asar-extract.electron: OK');
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

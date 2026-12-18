@@ -299,9 +299,11 @@ function macOnly(names) {
 function rankWindowsAsset(name, arch) {
   const lower = String(name).toLowerCase();
   let score = 0;
+  // Prefer NSIS setup for self-update: no app.asar extract in the running Electron
+  // (patched fs throws "Invalid package" when writing *.asar). Portable zip remains fallback.
+  if (lower.includes('setup') || lower.includes('nsis') || lower.endsWith('-setup.exe')) score += 80;
   if (lower.endsWith('.zip')) score += 40;
   if (lower.includes('portable') && lower.endsWith('.zip')) score += 20;
-  if (lower.includes('setup') || lower.includes('nsis') || lower.endsWith('-setup.exe')) score += 10;
   if (lower.endsWith('.exe') && !lower.includes('setup') && !lower.includes('portable')) score += 5;
   if (lower.endsWith('.msi')) score += 8;
   if (lower.includes('portable') && lower.endsWith('.exe')) score += 15;
@@ -466,6 +468,8 @@ function findMainExecutable(root, preferredNames = []) {
       const full = path.join(current, ent.name);
       if (ent.isDirectory()) {
         if (ent.name === 'node_modules' || ent.name === '$RECYCLE.BIN') continue;
+        // Electron reports *.asar as directories; never walk into them.
+        if (ent.name.toLowerCase().endsWith('.asar')) continue;
         stack.push(full);
         continue;
       }

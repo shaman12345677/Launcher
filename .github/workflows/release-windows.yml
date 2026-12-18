@@ -115,15 +115,20 @@ jobs:
 
           $dist = Join-Path $pwd "dist"
           $merged = Join-Path $dist "SHA256SUMS"
-          $files = @(Get-ChildItem $dist -File | Where-Object {
-            $_.Name -match '^SeznamAplikaci-.*-win-(x64|arm64)-(setup\.exe|portable\.zip)$'
+          $setupFiles = @(Get-ChildItem $dist -File | Where-Object {
+            $_.Name -match '^SeznamAplikaci-.*-win-(x64|arm64)-setup\.exe$'
           } | ForEach-Object { $_.FullName })
-          if ($files.Count -lt 2) { throw "Chybí Windows artefakty k nahrání." }
+          $portableFiles = @(Get-ChildItem $dist -File | Where-Object {
+            $_.Name -match '^SeznamAplikaci-.*-win-(x64|arm64)-portable\.zip$'
+          } | ForEach-Object { $_.FullName })
+          $uploadFiles = @($setupFiles + $portableFiles)
+          if ($uploadFiles.Count -lt 2) { throw "Chybí Windows artefakty k nahrání." }
+          if ($setupFiles.Count -lt 1) { throw "Chybí Windows setup.exe (updater z 1.0.5 musí picknout setup, ne portable zip)." }
 
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
             if ($pushed -match '^v\d+\.\d+\.\d+$' -or $pushed -match '^win-release-') {
-              $notes = "Windows x64/arm64 (NSIS + portable). Mac DMG/ZIP doplní Mac build. SHA256SUMS sloučí Mac i Windows. Windows bez code-sign — SmartScreen může varovat."
+              $notes = "Windows x64/arm64 NSIS setup (self-update) + portable zip. Updater preferuje setup.exe (portable obsahuje app.asar — stary Electron fs to neumí rozbalit). Mac DMG/ZIP doplní Mac build. SHA256SUMS sloučí Mac + Win setup (+ portable). Windows bez code-sign — SmartScreen může varovat."
               gh release create $tag --repo "${{ github.repository }}" --title "Seznam Aplikací $($tag.TrimStart('v'))" --notes $notes
             } else {
               throw "Release $tag neexistuje — nevytvářím nový latest."
@@ -141,8 +146,17 @@ jobs:
             New-Item -ItemType File -Path $merged -Force | Out-Null
             $before = ""
           }
-          node .\scripts\sha256sums.js $merged @files
+          # Only setup.exe in SHA256SUMS: 1.0.5 clients score portable.zip higher and would
+          # hit Electron "Invalid package" on app.asar extract. Portable stays downloadable
+          # on the release page; 1.0.7+ prefers setup even when both hashes exist.
+          node .\scripts\sha256sums.js $merged @setupFiles
           Get-Content $merged
+          if ($portableFiles.Count -gt 0) {
+            $portableSums = Join-Path $dist "SHA256SUMS-portable.txt"
+            node .\scripts\sha256sums.js $portableSums @portableFiles
+            Get-Content $portableSums
+            gh release upload $tag $portableSums --repo "${{ github.repository }}" --clobber
+          }
 
           # Pokud už na releasu jsou Mac řádky, nesmí se při sloučení ztratit.
           if ($before -match 'notarized\.(dmg|zip)') {
@@ -160,5 +174,5 @@ jobs:
             }
           }
 
-          gh release upload $tag @files $merged --repo "${{ github.repository }}" --clobber
+          gh release upload $tag @uploadFiles $merged --repo "${{ github.repository }}" --clobber
           Write-Host "Nahráno na $tag (existující Mac assety se nepřepisují; SHA256SUMS sloučen)."
