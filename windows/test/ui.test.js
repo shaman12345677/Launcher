@@ -51,7 +51,18 @@ for (const app of catalog.apps) {
   assert.ok(fs.existsSync(iconPath), `chybí ikona ${app.id}.png`);
   assert.ok(fs.statSync(iconPath).size > 1000, `ikona ${app.id}.png je prázdná`);
 }
-assert.ok(fs.statSync(path.join(__dirname, '..', 'build', 'icon.ico')).size > 10_000);
+const ico = fs.readFileSync(path.join(__dirname, '..', 'build', 'icon.ico'));
+assert.ok(ico.length > 10_000);
+assert.equal(ico.readUInt16LE(2), 1, 'ICO type image');
+const icoCount = ico.readUInt16LE(4);
+assert.ok(icoCount >= 4, 'ICO musí mít víc velikostí pro zástupce');
+for (let i = 0; i < icoCount; i += 1) {
+  const off = 6 + i * 16;
+  const planes = ico.readUInt16LE(off + 4);
+  const bpp = ico.readUInt16LE(off + 6);
+  assert.equal(planes, 1, `ICO #${i} planes musí být 1 (0 → prázdná ikona zástupce)`);
+  assert.ok(bpp === 32 || bpp === 0, `ICO #${i} bpp`);
+}
 assert.ok(fs.statSync(path.join(__dirname, '..', '..', 'Resources', 'AppIcon.icns')).size > 10_000);
 
 console.log('test-ui: OK');
