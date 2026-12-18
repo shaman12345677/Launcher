@@ -1,0 +1,173 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "win-release-*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existující GitHub release tag (např. v1.0.6). Prázdné = tag z push."
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: launcher-windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - run: npm ci --omit=dev
+      - run: npm test
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Build installer + portable zip (x64, arm64)
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npx electron-builder --win nsis zip --x64 --arm64 --publish never
+      - name: Collect artifacts
+        shell: pwsh
+        run: |
+          $dist = Join-Path $pwd "dist"
+          $files = Get-ChildItem $dist -File | Where-Object {
+            $_.Name -match '^SeznamAplikaci-.*-win-(x64|arm64)-(setup\.exe|portable\.zip)$'
+          }
+          if ($files.Count -lt 2) {
+            Get-ChildItem $dist -Recurse | Select-Object FullName
+            throw "Chybí Windows artefakty (očekáván setup.exe a portable.zip)."
+          }
+          $files | ForEach-Object { Write-Host $_.FullName }
+      - name: SHA256SUMS
+        shell: pwsh
+        run: |
+          $dist = Join-Path $pwd "dist"
+          $files = Get-ChildItem $dist -File | Where-Object {
+            $_.Name -match '^SeznamAplikaci-.*-win-(x64|arm64)-(setup\.exe|portable\.zip)$'
+          }
+          $out = Join-Path $dist "SHA256SUMS-windows.txt"
+          node .\scripts\sha256sums.js $out ($files | ForEach-Object { $_.FullName })
+          Get-Content $out
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          if-no-files-found: error
+          path: |
+            windows/dist/SeznamAplikaci-*-win-*-setup.exe
+            windows/dist/SeznamAplikaci-*-win-*-portable.zip
+            windows/dist/SHA256SUMS-windows.txt
+      - name: Publish to GitHub Release
+        if: github.event_name == 'push' || inputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $pushed = $env:GITHUB_REF_NAME
+          $tag = "${{ inputs.tag }}"
+          $pkg = Get-Content (Join-Path $pwd "package.json") -Raw | ConvertFrom-Json
+          $pkgVer = [string]$pkg.version
+          if (-not $tag) {
+            if ($pushed -match '^win-release-') {
+              $tag = "v$pkgVer"
+            } elseif ($pushed -match '^v\d+\.\d+\.\d+$') {
+              $tag = $pushed
+            } else {
+              $tag = "v$pkgVer"
+            }
+          }
+          Write-Host "Cílový release: $tag (trigger $pushed, package $pkgVer)"
+          if ($pushed -match '^win-release-' -and $tag -eq $pushed) {
+            throw "win-release-* nesmí založit vlastní latest release."
+          }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Neočekávaný release tag: $tag"
+          }
+
+          $dist = Join-Path $pwd "dist"
+          $merged = Join-Path $dist "SHA256SUMS"
+          $setupFiles = @(Get-ChildItem $dist -File | Where-Object {
+            $_.Name -match '^SeznamAplikaci-.*-win-(x64|arm64)-setup\.exe$'
+          } | ForEach-Object { $_.FullName })
+          $portableFiles = @(Get-ChildItem $dist -File | Where-Object {
+            $_.Name -match '^SeznamAplikaci-.*-win-(x64|arm64)-portable\.zip$'
+          } | ForEach-Object { $_.FullName })
+          $uploadFiles = @($setupFiles + $portableFiles)
+          if ($uploadFiles.Count -lt 2) { throw "Chybí Windows artefakty k nahrání." }
+          if ($portableFiles.Count -lt 1) { throw "Chybí Windows portable.zip." }
+          if ($setupFiles.Count -lt 1) { throw "Chybí Windows setup.exe." }
+
+          gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            if ($pushed -match '^v\d+\.\d+\.\d+$' -or $pushed -match '^win-release-') {
+              $notes = "Windows x64/arm64 setup + portable (asar off). SHA256SUMS = setup + portable + Mac. Klienti 1.0.9+ preferuji setup; 1.0.5 portable. Windows bez code-sign — SmartScreen muze varovat."
+              gh release create $tag --repo "${{ github.repository }}" --title "Seznam Aplikací $($tag.TrimStart('v'))" --notes $notes
+            } else {
+              throw "Release $tag neexistuje — nevytvářím nový latest."
+            }
+          }
+
+          $dl = Join-Path $env:TEMP "launcher-sums"
+          New-Item -ItemType Directory -Force -Path $dl | Out-Null
+          $existing = Join-Path $dl "SHA256SUMS"
+          gh release download $tag --repo "${{ github.repository }}" --pattern SHA256SUMS --dir $dl --clobber 2>$null
+          if (Test-Path $existing) {
+            Copy-Item $existing $merged -Force
+            $before = Get-Content -Raw $merged
+          } else {
+            New-Item -ItemType File -Path $merged -Force | Out-Null
+            $before = ""
+          }
+          # Both setup + portable in SHA256SUMS:
+          # - 1.0.5 (old rank) → portable (asar:false)
+          # - 1.0.9+ (prefer setup) → setup (avoids hanging cmd `find` zip replacer on old clients)
+          node .\scripts\sha256sums.js $merged @uploadFiles
+          Get-Content $merged
+
+          # Pokud už na releasu jsou Mac řádky, nesmí se při sloučení ztratit.
+          if ($before -match 'notarized\.(dmg|zip)') {
+            $after = Get-Content -Raw $merged
+            if ($before -match '(?m)^([0-9a-f]{64})\s+(\S*notarized\.zip)\s*$') {
+              $macZipLine = $Matches[0]
+              if ($after -notmatch [regex]::Escape($Matches[1])) {
+                throw "Mac ZIP hash zmizel ze SHA256SUMS."
+              }
+            }
+            if ($before -match '(?m)^([0-9a-f]{64})\s+(\S*notarized\.dmg)\s*$') {
+              if ($after -notmatch [regex]::Escape($Matches[1])) {
+                throw "Mac DMG hash zmizel ze SHA256SUMS."
+              }
+            }
+          }
+
+          gh release upload $tag @uploadFiles $merged --repo "${{ github.repository }}" --clobber
+          Write-Host "Nahráno na $tag (existující Mac assety se nepřepisují; SHA256SUMS sloučen)."

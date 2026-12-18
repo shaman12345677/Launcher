@@ -1,0 +1,97 @@
+{
+  "name": "seznam-aplikaci",
+  "version": "1.0.12",
+  "description": "Seznam Aplikací — launcher a seznam vlastních Windows aplikací",
+  "author": "Tomáš Samek",
+  "license": "UNLICENSED",
+  "homepage": "https://github.com/shaman12345677/Launcher",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shaman12345677/Launcher.git"
+  },
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --check main.js && node --check preload.js && node --check renderer/app.js && node --check lib/security.js && node --check lib/github.js && node --check lib/updater.js && node --check lib/installer.js && node --check lib/elevate.js && node --check lib/library.js && node --check lib/unzip.js && node --check lib/catalog.js && node --check lib/settings.js && node --check lib/cursor.js && node test/security.test.js && node test/github-headers.test.js && node test/ui.test.js && node test/run-asar-electron.js",
+    "dist": "electron-builder --win nsis zip --x64 --arm64 --publish never"
+  },
+  "dependencies": {
+    "yauzl": "^2.10.0"
+  },
+  "devDependencies": {
+    "electron": "^37.2.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "cz.samekt.launcher",
+    "productName": "Seznam Aplikací",
+    "copyright": "© 2026 Samek Tomáš",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "publish": null,
+    "forceCodeSigning": false,
+    "asar": false,
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**/*",
+      "renderer/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../catalog",
+        "to": "catalog"
+      },
+      {
+        "from": "../Resources/icons",
+        "to": "icons"
+      },
+      {
+        "from": "../Resources/shots",
+        "to": "shots"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "artifactName": "SeznamAplikaci-${version}-win-${arch}-portable.${ext}",
+      "signAndEditExecutable": true,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64", "arm64"]
+        },
+        {
+          "target": "zip",
+          "arch": ["x64", "arm64"]
+        }
+      ]
+    },
+    "nsis": {
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "oneClick": false,
+      "perMachine": true,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Seznam Aplikací",
+      "uninstallDisplayName": "Seznam Aplikací",
+      "artifactName": "SeznamAplikaci-${version}-win-${arch}-setup.${ext}"
+    }
+  }
+}

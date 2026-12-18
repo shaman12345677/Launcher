@@ -8,7 +8,7 @@ case "$ARCH" in
   *) echo "neznámá architektura $ARCH" >&2; exit 1 ;;
 esac
 SDK="$(xcrun --show-sdk-path)"
-APP="Aplikace.app"
+APP="Seznam Aplikací.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/shots" "$APP/Contents/Resources/icons"
 cp Info.plist "$APP/Contents/Info.plist"

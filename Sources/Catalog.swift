@@ -6,6 +6,8 @@ struct CatalogApp: Identifiable, Sendable {
     let repo: String?
     let storeURL: URL?
     let appStore: Bool
+    /// `macos` / `windows` / `ios`. Prázdné = bereme jako dostupné tady.
+    let platforms: [String]
     let subtitle: String
     let summary: String
     let story: String
@@ -16,6 +18,14 @@ struct CatalogApp: Identifiable, Sendable {
         return URL(string: "https://github.com/\(repo)")
     }
 
+    var supportsMac: Bool {
+        platforms.isEmpty || platforms.contains("macos")
+    }
+
+    var windowsOnly: Bool {
+        !platforms.isEmpty && platforms.contains("windows") && !platforms.contains("macos")
+    }
+
     static let all: [CatalogApp] = [
         CatalogApp(
             id: "cz.samekt.seznam",
@@ -23,6 +33,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/Seznam",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos", "windows", "ios"],
             subtitle: "Šifrovaná evidence počítačů a uživatelů",
             summary: "Vault s hesly, licencemi a importem z Excelu. macOS, Windows a iOS.",
             story: "Evidence počítačů a lidí, která zůstává v jednom zašifrovaném souboru seznam.vault. Odemkne se hlavním heslem, na Macu a iPhonu i přes Touch ID nebo Face ID. Šifrování je Argon2id a AES-256-GCM.\n\nUvnitř je vyhledávání, detail s IP adresou, MAC, umístěním, hesly, čipy a licencemi. Data jdou naimportovat z Excelu, TXT a CSV a zase vyexportovat nebo zazálohovat. Soubor může ležet ve složce OneDrive nebo Google Drive, cloud ho synchronizuje sám. Stejný vault jde otevřít na macOS, Windows a iOS.",
@@ -34,6 +45,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/plocha",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos", "windows"],
             subtitle: "Více počítačů na jednom monitoru",
             summary: "Přepínání vstupů, obraz v obraze přes RustDesk a synchronizace po síti.",
             story: "Úzký panel, který zůstane po ruce, když na jednom monitoru střídáš víc počítačů. Přepíná vstupy HDMI a DisplayPort a mezi počítači na stejné síti drží společné nastavení.\n\nObraz v obraze pouští vzdálenou plochu přes RustDesk. Na panelu jsou pojmenované počítače, třeba druhý PC, Mac mini a MacBook. Klepnutím se otevře jejich plocha, aniž bys musel sahat na tlačítka monitoru. RustDesk si počítače mezi sebou předají samy, stačí jednou společné heslo.",
@@ -45,6 +57,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/qr-text-public",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos", "windows"],
             subtitle: "Text do QR kódu",
             summary: "Vygeneruje QR kód z textu a uloží ho jako obrázek.",
             story: "Z textu udělá QR kód a hned ukáže náhled. Kromě samotného textu má kód i název a může k němu být připojený obrázek.\n\nHotový kód jde nahrát na GitHub, takže odkaz nemusíš skládat ručně. Než se dá pracovat, aplikace si ověří, že je API připravené.",
@@ -56,6 +69,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/Scanner",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos", "windows"],
             subtitle: "Zařízení v místní síti",
             summary: "Najde počítače a zařízení podle IP adresy.",
             story: "Přehled místní sítě na jedné obrazovce. Sken ukáže, co je online, jak rychle odpovídá a které služby na zařízení běží. Jde filtrovat počítače, telefony, routery, přepínače, tiskárny i neznámá zařízení.\n\nK tomu je živý ping, traceroute, test rychlosti a historie předchozích skenů. Adresu jde zkopírovat nebo celou tabulku uložit do CSV.",
@@ -67,6 +81,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/Znaky",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos", "windows"],
             subtitle: "Speciální znaky",
             summary: "Prohlížení a kopírování speciálních znaků.",
             story: "Tabulka znaků, které na klávesnici nejsou po ruce. Právo, symboly, emoji, šipky, měny, matematika, jednotky, technické značky, tvary, rámečky a přehlásky. Hledá se podle znaku i podle názvu.\n\nKlepnutím se znak zkopíruje. Dá se přepnout světlý a tmavý režim a přepnout do správy, když chceš sadu upravit.",
@@ -78,6 +93,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: nil,
             storeURL: nil,
             appStore: true,
+            platforms: ["macos", "ios"],
             subtitle: "Inventura majetku",
             summary: "Evidence inventury. Do App Storu ještě nevyšla.",
             story: "Inventura majetku nad souborem Inventura.zip z programu KEO4. Není to oficiální software společnosti ALIS, jen vlastní čtečka, která umí stejný výměnný soubor.\n\nVlevo jsou místnosti a počty nalezených kusů, uprostřed seznam předmětů, vpravo karta s cenou, umístěním a fotkou. Skenuje QR a čárové kódy, na Macu i čtečkou, která se tváří jako klávesnice. Majetek se označí jako nalezený, nenalezený, nebo s návrhem přemístění. Fotka může přijít z alba, na Macu i z iPhonu přes Continuity.\n\nAž vyjde v App Storu, odkaz na ni bude tady. Launcher ji sám nestahuje.",
@@ -89,6 +105,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: nil,
             storeURL: URL(string: "https://apps.apple.com/cz/app/jizdne/id6739074111"),
             appStore: true,
+            platforms: ["ios"],
             subtitle: "Sdílené jízdy a vyúčtování",
             summary: "Jen pro iPhone. Kalendář jízd a dluhy mezi řidičem a pasažéry.",
             story: "Jízdné je aplikace pro iPhone. Eviduje sdílené jízdy a spočítá, kdo komu dluží za svezení.\n\nV kalendáři se u dne vybere dopoledne nebo odpoledne, řidič a pasažéři. Měsíční přehled ukáže bilanci každé osoby. Měsíc jde uzavřít, uložit do archivu a vyexportovat do PDF.\n\nMěna může být koruna, euro nebo dolar. Jazyk je čeština, angličtina nebo němčina. Osoby, jízdy a výše jízdného se synchronizují přes iCloud a dají se sdílet s jiným Apple ID. Na Macu se nespouští.",
@@ -100,6 +117,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/Pozadi",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos", "windows"],
             subtitle: "Pozadí pryč z fotky",
             summary: "Odstraní pozadí z obrázku a nechá samotný objekt.",
             story: "Vezme fotografii a oddělí objekt od pozadí. Obrázek se přetáhne doleva, vpravo se ukáže výsledek s průhledným okolím.\n\nModel u2net je nastavený na obecné fotky. Volba Alpha Matting dorovná jemné okraje, třeba vlasy. Zpracování běží v aplikaci, snímek se nikam neodesílá.",
@@ -111,6 +129,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/Tiskarny",
             storeURL: nil,
             appStore: false,
+            platforms: ["windows"],
             subtitle: "Stav síťových tiskáren",
             summary: "Jen pro Windows. Služba hlídá, jestli tiskárna tiskne, jakou hlásí chybu a kolik zbývá toneru.",
             story: "Běží jako služba na Windows Serveru a v prohlížeči ukáže síťové tiskárny. Stav bere přes SNMP, takže vidí tisk, chybu i toner u běžných strojů, když mají SNMP zapnuté.\n\nKdyž se stav zhorší, zapíše událost a může poslat e-mail. Měsíční report spočítá vytištěné strany. Služba si sama hlídá novou verzi na GitHubu.\n\nNa tomto Macu se nenainstaluje. K serveru se dá připojit i z iPhonu, ta aplikace v App Storu není.",
@@ -122,6 +141,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/MP3Joiner",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos", "windows"],
             subtitle: "Spojení zvukových souborů",
             summary: "Spojí víc MP3 do jednoho souboru.",
             story: "Spojí několik MP3 do jedné stopy. Soubory se přetáhnou do okna a vybere se, jak se mají slepit.\n\nSpojit kopírováním jen naváže data za sebe, bez přepracování zvuku. Spojit a překódovat je složí znovu přes ffmpeg do jedné stopy v 128 kb/s, když původní soubory nemají stejný formát.",
@@ -133,6 +153,7 @@ struct CatalogApp: Identifiable, Sendable {
             repo: "shaman12345677/mail-barvy-radku",
             storeURL: nil,
             appStore: false,
+            platforms: ["macos"],
             subtitle: "Barva řádku podle vlajky v Mailu",
             summary: "V řádku nabídek podbarví zprávu v Mailu podle barvy vlajky.",
             story: "Sedí v řádku nabídek a obarví vybranou zprávu v Mailu podle barvy vlajky. Když vlajku sundáš, barvu smaže.\n\nVybranou zprávu kontroluje každé 2 sekundy, celou příchozí poštu jednou za minutu. Mail kvůli tomu nespouští. Sama se spustí, když Mail otevřeš, a skončí, když ho zavřeš.\n\nV nabídce vlajky jde ikonu v horní liště schovat, hlídání pozastavit a aplikaci ukončit. Novou verzi si bere z veřejného vydání na GitHubu.",
