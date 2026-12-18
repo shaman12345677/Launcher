@@ -296,17 +296,38 @@ function macOnly(names) {
   return packages.every((name) => !isWindowsPackageName(name) && isMacPackageName(name));
 }
 
-function rankWindowsAsset(name, arch) {
+function isSetupPackageName(name) {
+  const lower = String(name || '').toLowerCase();
+  return lower.includes('setup') || lower.includes('nsis') || lower.includes('installer') || lower.endsWith('.msi');
+}
+
+/**
+ * @param {string} name
+ * @param {string} arch
+ * @param {{ preferSetup?: boolean }} [opts]
+ * preferSetup=true → launcher self-update (NSIS).
+ * preferSetup=false → katalog: portable, ať OTEVŘÍT nespouští setup dokola.
+ */
+function rankWindowsAsset(name, arch, opts = {}) {
   const lower = String(name).toLowerCase();
+  const preferSetup = Boolean(opts.preferSetup);
   let score = 0;
-  // Prefer NSIS setup for self-update: no app.asar extract in the running Electron
-  // (patched fs throws "Invalid package" when writing *.asar). Portable zip remains fallback.
-  if (lower.includes('setup') || lower.includes('nsis') || lower.endsWith('-setup.exe')) score += 80;
-  if (lower.endsWith('.zip')) score += 40;
-  if (lower.includes('portable') && lower.endsWith('.zip')) score += 20;
-  if (lower.endsWith('.exe') && !lower.includes('setup') && !lower.includes('portable')) score += 5;
-  if (lower.endsWith('.msi')) score += 8;
-  if (lower.includes('portable') && lower.endsWith('.exe')) score += 15;
+  if (preferSetup) {
+    if (isSetupPackageName(lower)) score += 80;
+    if (lower.endsWith('.zip')) score += 40;
+    if (lower.includes('portable') && lower.endsWith('.zip')) score += 20;
+    if (lower.includes('portable') && lower.endsWith('.exe')) score += 15;
+  } else {
+    if (lower.includes('portable') && lower.endsWith('.zip')) score += 70;
+    else if (lower.endsWith('.zip')) score += 55;
+    if (lower.includes('portable') && lower.endsWith('.exe')) score += 65;
+    if (isSetupPackageName(lower)) score += 8;
+    if (lower.endsWith('.exe') && !isSetupPackageName(lower) && !lower.includes('portable')) score += 25;
+  }
+  if (lower.endsWith('.exe') && !isSetupPackageName(lower) && !lower.includes('portable') && preferSetup) {
+    score += 5;
+  }
+  if (lower.endsWith('.msi')) score += preferSetup ? 8 : 5;
   if (arch === 'arm64' && (lower.includes('arm64') || lower.includes('aarch64'))) score += 40;
   if (arch === 'x64' && (lower.includes('x64') || lower.includes('x86_64') || lower.includes('win64'))) {
     score += 40;
@@ -320,7 +341,7 @@ function rankWindowsAsset(name, arch) {
   return score;
 }
 
-function pickWindowsAsset(assets, arch = currentArch()) {
+function pickWindowsAsset(assets, arch = currentArch(), opts = {}) {
   const usable = (assets || []).filter((asset) => {
     const name = String(asset.name || '');
     if (!isWindowsPackageName(name)) return false;
@@ -333,7 +354,7 @@ function pickWindowsAsset(assets, arch = currentArch()) {
   });
   if (!usable.length) return null;
   return usable.reduce((best, cur) =>
-    rankWindowsAsset(cur.name, arch) > rankWindowsAsset(best.name, arch) ? cur : best,
+    rankWindowsAsset(cur.name, arch, opts) > rankWindowsAsset(best.name, arch, opts) ? cur : best,
   );
 }
 
@@ -534,6 +555,7 @@ module.exports = {
   isWindowsPackageName,
   isMacPackageName,
   macOnly,
+  isSetupPackageName,
   rankWindowsAsset,
   pickWindowsAsset,
   publicHeaders,

@@ -343,6 +343,13 @@ function render() {
   applyTheme(state.settings?.appearance);
   const hiddenCount = (state.settings.hiddenIDs || []).length;
   const root = document.getElementById('app');
+  const boardEl = root.querySelector('.board');
+  const savedScroll = boardEl ? boardEl.scrollTop : 0;
+  const active = document.activeElement;
+  const focusKey =
+    active && active.getAttribute?.('data-act')
+      ? `${active.getAttribute('data-act')}|${active.getAttribute('data-id') || ''}|${active.getAttribute('data-value') || ''}`
+      : null;
   root.innerHTML = `
     <div class="header">
       <div class="brand">SEZNAM APLIKACÍ</div>
@@ -382,6 +389,15 @@ function render() {
     ${showNotices ? noticesPanel() : ''}
     ${showSettings ? settingsPanel() : ''}
   `;
+  const nextBoard = root.querySelector('.board');
+  if (nextBoard) nextBoard.scrollTop = savedScroll;
+  if (focusKey) {
+    const [act, id, value] = focusKey.split('|');
+    const sel = root.querySelector(
+      `[data-act="${CSS.escape(act)}"]${id ? `[data-id="${CSS.escape(id)}"]` : ''}${value ? `[data-value="${CSS.escape(value)}"]` : ''}`,
+    );
+    if (sel && typeof sel.focus === 'function') sel.focus();
+  }
 }
 
 async function handleClick(event) {

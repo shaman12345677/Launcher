@@ -297,6 +297,29 @@ class Library {
     }
   }
 
+  resolveOpenPath(row) {
+    const pathMod = require('path');
+    const { isSetupPackageName, findMainExecutable } = require('./security');
+    let exePath = row.installed?.url;
+    if (!exePath) return null;
+    if (!isSetupPackageName(pathMod.basename(exePath))) return exePath;
+    // Starší instalace uložily setup.exe jako „app“ — OTEVŘÍT by spouštělo instalátor dokola.
+    const candidates = [pathMod.dirname(exePath)];
+    for (const root of [row.installed.installRoot, this.installRoot, this.legacyInstallRoot]) {
+      if (!root) continue;
+      try {
+        candidates.push(appDir(row.app.id, root));
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const dir of candidates) {
+      const found = findMainExecutable(dir, row.app.exeNames || []);
+      if (found && !isSetupPackageName(pathMod.basename(found))) return found;
+    }
+    return null;
+  }
+
   open(id) {
     const row = this.rows.find((r) => r.app.id === id);
     if (isWebApp(row?.app)) {
@@ -306,13 +329,21 @@ class Library {
       return { kind: 'web', url: row.app.webURL };
     }
     if (!row?.installed?.url) throw new Error('Aplikace není nainstalovaná.');
+    const exePath = this.resolveOpenPath(row);
+    if (!exePath) {
+      throw new Error(
+        'Nainstalovaný soubor je instalátor (setup), ne aplikace. Odinstaluj a nainstaluj znovu — stáhne se portable.',
+      );
+    }
     const opens = { ...(this.settings.opens || {}) };
     opens[id] = (opens[id] || 0) + 1;
     this.persist({ opens });
-    openInstalled(
-      row.installed.url,
-      allowedRoots(this.installRoot, this.legacyInstallRoot),
-    );
+    // Vyčisti starou hlášku o UAC fallbacku při běžném otevření.
+    const idx = this.rows.findIndex((r) => r.app.id === id);
+    if (idx >= 0 && this.rows[idx].message && /UAC/i.test(this.rows[idx].message)) {
+      this.rows[idx].message = null;
+    }
+    openInstalled(exePath, allowedRoots(this.installRoot, this.legacyInstallRoot));
     return { kind: 'app' };
   }
 

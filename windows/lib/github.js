@@ -26,6 +26,7 @@ const {
   compareVersions,
   currentArch,
   macOnly,
+  isIgnorableAssetName,
 } = require('./security');
 
 const MAX_HOPS = 8;
@@ -228,41 +229,41 @@ async function fetchSHA256Sums(repoFull, tag, assets = []) {
       }
     }
   } catch (primary) {
-    const sidecar = (assets || []).find((a) =>
+    const sidecars = (assets || []).filter((a) =>
       String(a.name || '')
         .toLowerCase()
         .endsWith('.sha256'),
     );
-    if (!sidecar?.browser_download_url && !sidecar?.name) {
+    if (!sidecars.length) {
       throw new Error(
         `Release postrádá soubor SHA256SUMS. Bez něj instalaci odmítám. (${primary.message})`,
       );
     }
-    const name = sidecar.name;
-    const url = sidecar.browser_download_url || releaseDownloadUrl(repoFull, tag, name);
-    const tmp = path.join(
-      require('os').tmpdir(),
-      `launcher-sha-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`,
-    );
-    try {
-      await downloadToFile(url, tmp);
-      const text = fs.readFileSync(tmp, 'utf8');
-      const assetName = name.replace(/\.sha256$/i, '');
-      const parsed = {
-        ...parseSHA256Sums(text),
-        ...parseSingleSha256File(text, assetName),
-      };
-      if (!Object.keys(parsed).length) {
-        throw new Error('Soubor .sha256 je prázdný nebo ve špatném formátu.');
-      }
-      return parsed;
-    } finally {
+    const parsed = {};
+    for (const sidecar of sidecars) {
+      const name = sidecar.name;
+      const url = sidecar.browser_download_url || releaseDownloadUrl(repoFull, tag, name);
+      const tmp = path.join(
+        require('os').tmpdir(),
+        `launcher-sha-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`,
+      );
       try {
-        fs.unlinkSync(tmp);
-      } catch {
-        /* ignore */
+        await downloadToFile(url, tmp);
+        const text = fs.readFileSync(tmp, 'utf8');
+        const assetName = name.replace(/\.sha256$/i, '');
+        Object.assign(parsed, parseSHA256Sums(text), parseSingleSha256File(text, assetName));
+      } finally {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+          /* ignore */
+        }
       }
     }
+    if (!Object.keys(parsed).length) {
+      throw new Error('Soubor .sha256 je prázdný nebo ve špatném formátu.');
+    }
+    return parsed;
   }
 }
 
@@ -300,7 +301,7 @@ async function resolveLatestTagViaHtml(repoFull = UPDATE_REPO_FULL) {
   throw new Error('Příliš mnoho redirectů při zjišťování latest tagu.');
 }
 
-function offerFromHashes(repoFull, tag, hashes, arch, currentVersion) {
+function offerFromHashes(repoFull, tag, hashes, arch, currentVersion, pickOpts = {}) {
   const tagVersion = stripVersion(tag);
   if (currentVersion && compareVersions(currentVersion, tagVersion) >= 0) {
     return { upToDate: true, version: tagVersion, tag };
@@ -308,12 +309,13 @@ function offerFromHashes(repoFull, tag, hashes, arch, currentVersion) {
   const assets = Object.keys(hashes)
     .filter((name, i, arr) => arr.indexOf(name) === i)
     .filter((name) => name.toUpperCase() !== 'SHA256SUMS')
+    .filter((name) => !String(name).toLowerCase().endsWith('.sha256'))
     .filter((name) => name === path.basename(name))
     .map((name) => ({
       name,
       browser_download_url: releaseDownloadUrl(repoFull, tag, name),
     }));
-  const asset = pickWindowsAsset(assets, arch);
+  const asset = pickWindowsAsset(assets, arch, pickOpts);
   if (!asset) {
     return {
       upToDate: false,
@@ -342,13 +344,56 @@ function offerFromHashes(repoFull, tag, hashes, arch, currentVersion) {
   };
 }
 
-async function lookupViaHtml(repoFull, arch, currentVersion) {
-  const tag = await resolveLatestTagViaHtml(repoFull);
-  const hashes = await fetchSHA256Sums(repoFull, tag, []);
-  return offerFromHashes(repoFull, tag, hashes, arch, currentVersion);
+/** Parse asset filenames from GitHub expanded_assets HTML (no API). */
+async function listReleaseAssetsViaHtml(repoFull, tag) {
+  const tagName = String(tag || '');
+  const url = `https://github.com/${repoFull}/releases/expanded_assets/${encodeURIComponent(tagName)}`;
+  assertAllowedUrl(url, 'expanded_assets');
+  const res = await requestOnce(url, { accept: 'text/html' });
+  if (res.statusCode !== 200) {
+    throw new Error(`Nelze načíst seznam assetů (HTTP ${res.statusCode}).`);
+  }
+  const html = res.body.toString('utf8');
+  const re = new RegExp(
+    `/releases/download/${tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/([^"?\\s#]+)`,
+    'g',
+  );
+  const names = new Set();
+  let m;
+  while ((m = re.exec(html))) {
+    const name = decodeURIComponent(m[1]);
+    if (name && name === path.basename(name) && !isIgnorableAssetName(name)) {
+      names.add(name);
+    }
+  }
+  // Keep .sha256 sidecars for fetchSHA256Sums fallback (isIgnorable would drop them).
+  const shaRe = new RegExp(
+    `/releases/download/${tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/([^"?\\s#]+\\.sha256)`,
+    'gi',
+  );
+  while ((m = shaRe.exec(html))) {
+    const name = decodeURIComponent(m[1]);
+    if (name && name === path.basename(name)) names.add(name);
+  }
+  return [...names].map((name) => ({
+    name,
+    browser_download_url: releaseDownloadUrl(repoFull, tagName, name),
+  }));
 }
 
-async function lookupViaApi(repoFull, arch, currentVersion) {
+async function lookupViaHtml(repoFull, arch, currentVersion, pickOpts = {}) {
+  const tag = await resolveLatestTagViaHtml(repoFull);
+  let assets = [];
+  try {
+    assets = await listReleaseAssetsViaHtml(repoFull, tag);
+  } catch {
+    assets = [];
+  }
+  const hashes = await fetchSHA256Sums(repoFull, tag, assets);
+  return offerFromHashes(repoFull, tag, hashes, arch, currentVersion, pickOpts);
+}
+
+async function lookupViaApi(repoFull, arch, currentVersion, pickOpts = {}) {
   const api = `https://api.github.com/repos/${repoFull}/releases/latest`;
   const { body } = await githubData(api, 'application/vnd.github+json');
   const release = JSON.parse(body.toString('utf8'));
@@ -362,24 +407,28 @@ async function lookupViaApi(repoFull, arch, currentVersion) {
     return { upToDate: true, version: tagVersion, tag, published };
   }
   const hashes = await fetchSHA256Sums(repoFull, tag, release.assets || []);
-  const offer = offerFromHashes(repoFull, tag, hashes, arch, currentVersion);
+  const offer = offerFromHashes(repoFull, tag, hashes, arch, currentVersion, pickOpts);
   offer.published = published;
-  const picked = pickWindowsAsset(release.assets || [], arch);
+  const picked = pickWindowsAsset(release.assets || [], arch, pickOpts);
   if (picked?.name && offer.assetName === picked.name) {
     offer.assetURL = releaseDownloadUrl(repoFull, tag, picked.name);
   }
   return offer;
 }
 
-async function lookupRelease(repoFull, { arch = currentArch(), currentVersion = null } = {}) {
+async function lookupRelease(
+  repoFull,
+  { arch = currentArch(), currentVersion = null, preferSetup = false } = {},
+) {
+  const pickOpts = { preferSetup: Boolean(preferSetup) };
   let htmlError = null;
   try {
-    return await lookupViaHtml(repoFull, arch, currentVersion);
+    return await lookupViaHtml(repoFull, arch, currentVersion, pickOpts);
   } catch (err) {
     htmlError = err;
   }
   try {
-    return await lookupViaApi(repoFull, arch, currentVersion);
+    return await lookupViaApi(repoFull, arch, currentVersion, pickOpts);
   } catch (apiErr) {
     throw new Error(
       `Kontrola aktualizace selhala.\nBez API: ${htmlError?.message || htmlError}\nAPI: ${apiErr.message || apiErr}`,
@@ -394,6 +443,7 @@ module.exports = {
   fetchSHA256Sums,
   resolveLatestTagViaHtml,
   offerFromHashes,
+  listReleaseAssetsViaHtml,
   lookupViaHtml,
   lookupViaApi,
   lookupRelease,

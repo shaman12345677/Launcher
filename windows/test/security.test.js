@@ -138,7 +138,7 @@ async function main() {
   assert.equal(compareVersions('1.0.5', 'v1.0.5'), 0);
   assert.equal(stripVersion('v1.0.5'), '1.0.5');
 
-  const picked = pickWindowsAsset(
+  const pickedCatalog = pickWindowsAsset(
     [
       { name: 'SHA256SUMS' },
       { name: 'SeznamAplikaci-1.0.5-notarized.dmg' },
@@ -148,7 +148,28 @@ async function main() {
     ],
     'x64',
   );
-  assert.equal(picked.name, 'SeznamAplikaci-1.0.5-win-x64-setup.exe');
+  assert.equal(
+    pickedCatalog.name,
+    'SeznamAplikaci-1.0.5-win-x64-portable.zip',
+    'katalog preferuje portable (OTEVŘÍT ≠ setup)',
+  );
+  const pickedSelf = pickWindowsAsset(
+    [
+      { name: 'SeznamAplikaci-1.0.5-win-x64-setup.exe' },
+      { name: 'SeznamAplikaci-1.0.5-win-x64-portable.zip' },
+    ],
+    'x64',
+    { preferSetup: true },
+  );
+  assert.equal(pickedSelf.name, 'SeznamAplikaci-1.0.5-win-x64-setup.exe');
+  const pickedZnaky = pickWindowsAsset(
+    [
+      { name: 'Znaky-1.0.5-windows-x64-setup.exe' },
+      { name: 'Znaky-1.0.5-windows-x64-portable.exe' },
+    ],
+    'x64',
+  );
+  assert.equal(pickedZnaky.name, 'Znaky-1.0.5-windows-x64-portable.exe');
   assert.ok(isWindowsPackageName('Tiskarny-1.2.0-win-x64.zip'));
   assert.ok(!isWindowsPackageName('Znaky-1.0.4-macos-arm64-notarized.zip'));
   assert.ok(
@@ -193,42 +214,49 @@ async function main() {
     'v1.0.6',
   );
 
-  // When both setup + portable are hashed, current client prefers setup (fixed spawn).
   const hashesBoth = parseSHA256Sums(
     [
-      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.8-win-x64-portable.zip',
-      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  SeznamAplikaci-1.0.8-win-x64-setup.exe',
-      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SeznamAplikaci-1.0.8-notarized.dmg',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.11-win-x64-portable.zip',
+      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  SeznamAplikaci-1.0.11-win-x64-setup.exe',
+      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SeznamAplikaci-1.0.11-notarized.dmg',
     ].join('\n'),
   );
-  const offerSetup = offerFromHashes(
+  const offerCatalog = offerFromHashes(
     'shaman12345677/Launcher',
-    'v1.0.8',
+    'v1.0.11',
     hashesBoth,
     'x64',
     '1.0.7',
   );
-  assert.equal(offerSetup.assetName, 'SeznamAplikaci-1.0.8-win-x64-setup.exe');
+  assert.equal(offerCatalog.assetName, 'SeznamAplikaci-1.0.11-win-x64-portable.zip');
+  const offerSetup = offerFromHashes(
+    'shaman12345677/Launcher',
+    'v1.0.11',
+    hashesBoth,
+    'x64',
+    '1.0.7',
+    { preferSetup: true },
+  );
+  assert.equal(offerSetup.assetName, 'SeznamAplikaci-1.0.11-win-x64-setup.exe');
 
-  // Release SHA256SUMS for 1.0.8 lists portable only — unblocks 1.0.5 (no asar) and 1.0.7 (no EACCES spawn).
   const hashes = parseSHA256Sums(
     [
-      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.8-win-x64-portable.zip',
-      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SeznamAplikaci-1.0.8-notarized.dmg',
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  SeznamAplikaci-1.0.11-win-x64-portable.zip',
+      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  SeznamAplikaci-1.0.11-notarized.dmg',
     ].join('\n'),
   );
   const offer = offerFromHashes(
     'shaman12345677/Launcher',
-    'v1.0.8',
+    'v1.0.11',
     hashes,
     'x64',
     '1.0.5',
   );
-  assert.equal(offer.assetName, 'SeznamAplikaci-1.0.8-win-x64-portable.zip');
+  assert.equal(offer.assetName, 'SeznamAplikaci-1.0.11-win-x64-portable.zip');
   assert.equal(offer.sha256, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
   assert.equal(
     offer.assetURL,
-    'https://github.com/shaman12345677/Launcher/releases/download/v1.0.8/SeznamAplikaci-1.0.8-win-x64-portable.zip',
+    'https://github.com/shaman12345677/Launcher/releases/download/v1.0.11/SeznamAplikaci-1.0.11-win-x64-portable.zip',
   );
   assert.equal(hashForAsset(hashes, offer.assetName), offer.sha256);
   const current = offerFromHashes('shaman12345677/Launcher', 'v1.0.5', hashes, 'x64', '1.0.5');

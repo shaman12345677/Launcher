@@ -21,7 +21,11 @@ const { extractZip } = require('./unzip');
 const { needsElevation, psQuote } = require('./elevate');
 
 async function lookupSelfUpdate(currentVersion, arch = currentArch()) {
-  const offer = await lookupRelease(UPDATE_REPO_FULL, { arch, currentVersion });
+  const offer = await lookupRelease(UPDATE_REPO_FULL, {
+    arch,
+    currentVersion,
+    preferSetup: true,
+  });
   if (!offer || offer.upToDate || !offer.assetURL) return null;
   return offer;
 }
