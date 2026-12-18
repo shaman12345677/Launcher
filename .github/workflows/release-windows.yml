@@ -123,12 +123,13 @@ jobs:
           } | ForEach-Object { $_.FullName })
           $uploadFiles = @($setupFiles + $portableFiles)
           if ($uploadFiles.Count -lt 2) { throw "Chybí Windows artefakty k nahrání." }
-          if ($portableFiles.Count -lt 1) { throw "Chybí Windows portable.zip (self-update pro 1.0.5–1.0.7)." }
+          if ($portableFiles.Count -lt 1) { throw "Chybí Windows portable.zip." }
+          if ($setupFiles.Count -lt 1) { throw "Chybí Windows setup.exe." }
 
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
             if ($pushed -match '^v\d+\.\d+\.\d+$' -or $pushed -match '^win-release-') {
-              $notes = "Windows x64/arm64 portable zip (self-update, asar off) + NSIS setup (rucni). SHA256SUMS = portable + Mac. Setup je ke stazeni + SHA256SUMS-setup.txt. Windows bez code-sign — SmartScreen muze varovat."
+              $notes = "Windows x64/arm64 setup + portable (asar off). SHA256SUMS = setup + portable + Mac. Klienti 1.0.9+ preferuji setup; 1.0.5 portable. Windows bez code-sign — SmartScreen muze varovat."
               gh release create $tag --repo "${{ github.repository }}" --title "Seznam Aplikací $($tag.TrimStart('v'))" --notes $notes
             } else {
               throw "Release $tag neexistuje — nevytvářím nový latest."
@@ -146,17 +147,11 @@ jobs:
             New-Item -ItemType File -Path $merged -Force | Out-Null
             $before = ""
           }
-          # Portable in SHA256SUMS (asar:false — no Invalid package on 1.0.5 extract).
-          # Setup is NOT in main SUMS: 1.0.5/1.0.7 spawn(setup from Temp) → EACCES.
-          # Setup stays on the release page for manual install + SHA256SUMS-setup.txt.
-          node .\scripts\sha256sums.js $merged @portableFiles
+          # Both setup + portable in SHA256SUMS:
+          # - 1.0.5 (old rank) → portable (asar:false)
+          # - 1.0.9+ (prefer setup) → setup (avoids hanging cmd `find` zip replacer on old clients)
+          node .\scripts\sha256sums.js $merged @uploadFiles
           Get-Content $merged
-          if ($setupFiles.Count -gt 0) {
-            $setupSums = Join-Path $dist "SHA256SUMS-setup.txt"
-            node .\scripts\sha256sums.js $setupSums @setupFiles
-            Get-Content $setupSums
-            gh release upload $tag $setupSums --repo "${{ github.repository }}" --clobber
-          }
 
           # Pokud už na releasu jsou Mac řádky, nesmí se při sloučení ztratit.
           if ($before -match 'notarized\.(dmg|zip)') {

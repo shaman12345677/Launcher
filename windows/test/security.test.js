@@ -418,6 +418,15 @@ async function main() {
   assert.match(merged, /SeznamAplikaci-1\.0\.5-win-x64-portable\.zip/);
   assert.ok(!merged.toLowerCase().includes('sha256sums\n'));
 
+  const { writeReplacerScript } = require('../lib/updater');
+  const replacerPath = writeReplacerScript(dest, dest, 'SeznamAplikaci.exe');
+  const replacer = fs.readFileSync(replacerPath, 'utf8');
+  assert.ok(replacerPath.endsWith('.ps1'), 'replacer musí být PowerShell, ne cmd');
+  assert.ok(replacer.includes('Get-Process'), 'čekání na PID přes Get-Process');
+  assert.ok(!/\bfind\b/i.test(replacer), 'žádné cmd find (viditelný Terminal hang)');
+  assert.ok(!/tasklist/i.test(replacer), 'žádné tasklist|find');
+  fs.unlinkSync(replacerPath);
+
   fs.rmSync(dest, { recursive: true, force: true });
   console.log('test-security: OK');
 }

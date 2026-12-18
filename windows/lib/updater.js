@@ -65,29 +65,26 @@ async function prepareSelfUpdate(offer, currentExecPath) {
   return { kind: 'zip', payload, work, currentExecPath };
 }
 
+/**
+ * Hidden PowerShell replacer. Avoid cmd `tasklist | find` — on Win11 that opens a
+ * visible Terminal tab titled `find "PID"` and can hang waiting on stdin.
+ */
 function writeReplacerScript(sourceDir, targetDir, exeName) {
-  const script = path.join(os.tmpdir(), `seznam-aplikaci-replace-${Date.now()}.cmd`);
+  const script = path.join(os.tmpdir(), `seznam-aplikaci-replace-${Date.now()}.ps1`);
   const pid = process.pid;
   const elevate = needsElevation(targetDir);
-  const copy = elevate
-    ? [
-        `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath robocopy.exe -Verb RunAs -Wait -ArgumentList @(${psQuote(sourceDir)},${psQuote(targetDir)},'/E','/NFL','/NDL','/NJH','/NJS','/nc','/ns','/np')"`,
-      ]
-    : ['robocopy "%SRC%" "%DST%" /E /NFL /NDL /NJH /NJS /nc /ns /np'];
+  const copyBlock = elevate
+    ? `Start-Process -FilePath robocopy.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @(${psQuote(sourceDir)},${psQuote(targetDir)},'/E','/NFL','/NDL','/NJH','/NJS','/nc','/ns','/np') | Out-Null`
+    : `$rc = Start-Process -FilePath robocopy.exe -Wait -PassThru -WindowStyle Hidden -ArgumentList @(${psQuote(sourceDir)},${psQuote(targetDir)},'/E','/NFL','/NDL','/NJH','/NJS','/nc','/ns','/np'); if ($rc.ExitCode -ge 8) { throw "robocopy $($rc.ExitCode)" }`;
+
   const body = [
-    '@echo off',
-    'setlocal',
-    `set PID=${pid}`,
-    `set SRC=${sourceDir}`,
-    `set DST=${targetDir}`,
-    `set EXE=${exeName}`,
-    ':wait',
-    'tasklist /FI "PID eq %PID%" | find "%PID%" >nul',
-    'if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)',
-    'timeout /t 1 /nobreak >nul',
-    ...copy,
-    'start "" "%DST%\\%EXE%"',
-    `del "${script}"`,
+    '$ErrorActionPreference = "Stop"',
+    `$pidToWait = ${pid}`,
+    `while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 400 }`,
+    'Start-Sleep -Milliseconds 600',
+    copyBlock,
+    `Start-Process -FilePath ${psQuote(path.join(targetDir, exeName))} -WorkingDirectory ${psQuote(targetDir)}`,
+    `Remove-Item -LiteralPath ${psQuote(script)} -Force -ErrorAction SilentlyContinue`,
   ].join('\r\n');
   fs.writeFileSync(script, body, 'utf8');
   return script;
@@ -97,12 +94,16 @@ function launchReplacer(sourceDir, currentExecPath) {
   const targetDir = path.dirname(currentExecPath);
   const exeName = path.basename(currentExecPath);
   const script = writeReplacerScript(sourceDir, targetDir, exeName);
-  const child = spawn('cmd.exe', ['/C', script], {
-    detached: true,
-    stdio: 'ignore',
-    env: cleanProcessEnv(),
-    windowsHide: true,
-  });
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script],
+    {
+      detached: true,
+      stdio: 'ignore',
+      env: cleanProcessEnv(),
+      windowsHide: true,
+    },
+  );
   child.unref();
 }
 
