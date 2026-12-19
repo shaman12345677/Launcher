@@ -258,7 +258,7 @@ ipcMain.handle('library:install', async (_e, id) => {
 });
 
 ipcMain.handle('library:installAll', async () => {
-  const ids = library.rows.filter((r) => r.updateAvailable).map((r) => r.app.id);
+  const ids = library.rows.filter((r) => r.updateAvailable || r.installed?.legacy).map((r) => r.app.id);
   library.installingAll = true;
   emit();
   try {

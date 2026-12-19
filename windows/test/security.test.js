@@ -44,7 +44,7 @@ const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
 const { scanInstalled, writeInstallRecord, appDir } = require('../lib/installer');
-const { needsElevation, isUnderProgramFiles } = require('../lib/elevate');
+const { needsElevation, isUnderProgramFiles, uninstallKeyPath } = require('../lib/elevate');
 
 function expectThrow(fn, re) {
   let threw = false;
@@ -290,6 +290,10 @@ async function main() {
   assertPathInside(path.join(inst, 'cz.samek.znaky'), inst);
   expectThrow(() => assertPathInside('/etc/passwd', inst), /opouští/);
   assert.equal(isUnderProgramFiles(path.join('C:\\Program Files', 'SeznamAplikaci', 'x')), true);
+  assert.equal(
+    uninstallKeyPath('cz.samekt.seznam', true),
+    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SeznamAplikaci.cz.samekt.seznam',
+  );
   assert.equal(isUnderProgramFiles(path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci')), false);
   assert.equal(needsElevation(path.join('/tmp/home', 'apps')), false);
 
@@ -409,6 +413,22 @@ async function main() {
   assert.equal(qrRow.canInstall, true);
   assert.equal(qrRow.unavailableHere, false);
   assert.equal(qrRow.remoteVersion, '1.0.9');
+  const qrLegacy = makeRow(
+    qr,
+    { version: '1.0.9', url: 'C:\\Users\\x\\AppData\\Local\\Programs\\SeznamAplikaci\\com.qrtext.github\\QR Text Generator.exe', legacy: true },
+    {
+      kind: 'release',
+      release: {
+        tag: 'v1.0.9',
+        assetURL:
+          'https://github.com/shaman12345677/qr-text-public/releases/download/v1.0.9/QR-Text-Generator-1.0.9-win-x64.zip',
+        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      },
+    },
+  );
+  assert.equal(qrLegacy.canInstall, true);
+  assert.equal(qrLegacy.updateAvailable, false);
+  assert.equal(releaseStatusText(qrLegacy), 'PŘESUNOUT DO PROGRAM FILES');
   const mail = catalog.find((a) => a.id === 'cz.samekt.mail-barvy-radku');
   assert.ok(unavailableHere(mail, null, { kind: 'none' }));
   assert.equal(releaseStatusText(makeRow(mail, null, { kind: 'none' })), 'JEN MACOS');

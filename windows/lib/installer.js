@@ -24,6 +24,8 @@ const {
   needsElevation,
   elevateReplaceDirectory,
   elevateRemoveDirectory,
+  registerUserUninstall,
+  unregisterUserUninstall,
 } = require('./elevate');
 
 function appDir(id, root = installRootDir()) {
@@ -222,15 +224,16 @@ async function removeLegacyApp(id, legacyRoot = legacyInstallRootDir()) {
     await stopProcessesUnder(dir);
     await removeTree(dir);
   }
+  unregisterUserUninstall(id);
 }
 
-async function placeInstalledTree(stageDir, destDir, root) {
+async function placeInstalledTree(stageDir, destDir, root, arp = null) {
   assertPathInside(destDir, root);
   const { rawFs } = require('./unzip');
   const rfs = rawFs();
   if (needsElevation(root)) {
     await stopProcessesUnder(destDir);
-    await elevateReplaceDirectory(stageDir, destDir);
+    await elevateReplaceDirectory(stageDir, destDir, arp);
     return { elevated: true, root };
   }
   ensureInstallRoot(root);
@@ -352,11 +355,20 @@ async function installAsset({
     let dest = appDir(id, installRoot);
     let usedFallback = false;
     let fallbackReason = null;
-    if (needsElevation(installRoot) && lower.endsWith('.zip')) {
+    const arpBase = {
+      appId: id,
+      name,
+      version,
+      exePath: path.join(dest, exeRel),
+    };
+    if (needsElevation(installRoot)) {
       onProgress('Čekám na UAC (Program Files)…', 0.97);
     }
     try {
-      await placeInstalledTree(stage, dest, installRoot);
+      await placeInstalledTree(stage, dest, installRoot, {
+        ...arpBase,
+        exePath: path.join(dest, exeRel),
+      });
       if (installRoot !== legacyRoot) {
         await removeLegacyApp(id, legacyRoot);
       }
@@ -412,6 +424,23 @@ async function installAsset({
       } catch {
         /* shortcut is optional */
       }
+    }
+
+    const arp = {
+      appId: id,
+      name,
+      version,
+      installDir: dest,
+      exePath: launchPath && fs.existsSync(launchPath) ? launchPath : path.join(dest, exeRel),
+    };
+    try {
+      if (needsElevation(installRoot)) {
+        // HKLM zápis už proběhl v elevateReplaceDirectory.
+      } else {
+        await registerUserUninstall(arp);
+      }
+    } catch {
+      /* seznam aplikací ve Windows je doplněk, instalace už je na disku */
     }
 
     return {
@@ -841,11 +870,13 @@ async function trashDir(dir, root = installRootDir()) {
   }
   if (!fs.existsSync(dir)) return;
   await stopProcessesUnder(dir);
+  const appId = path.basename(dir);
   if (needsElevation(root)) {
-    await elevateRemoveDirectory(dir);
+    await elevateRemoveDirectory(dir, appId);
     return;
   }
   await removeTree(dir);
+  unregisterUserUninstall(appId);
 }
 
 const LAUNCHER_ID = APP_ID;

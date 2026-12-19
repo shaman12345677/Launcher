@@ -12,8 +12,8 @@ Sdílený katalog je `catalog/apps.json` (id musí sedět se `Sources/Catalog.sw
 - Fallback `https://github.com/<repo>/releases/latest` → redirect na tag (finální URL znovu na allowlistu)
 - **Povinný SHA256SUMS** (nebo sidecar `*.sha256`) před instalací i self-update
 - Bezpečné rozbalení ZIP (zip-slip / symlink zakázány)
-- Nové katalogové app do `%ProgramFiles%\SeznamAplikaci\<id>\` (při zápisu UAC)
-- Už nainstalované kopie v `%LOCALAPPDATA%\Programs\SeznamAplikaci\` se spouští i aktualizují na místě (bez UAC)
+- Katalogové app do `%ProgramFiles%\SeznamAplikaci\<id>\` (UAC) a zápis do Windows Nastavení → Aplikace
+- Staré kopie v `%LOCALAPPDATA%\Programs\SeznamAplikaci\` launcher pořád spustí; tlačítko PŘESUNOUT (i bez nové verze) je přesune do Program Files
 - Nastavení v `%APPDATA%\SeznamAplikaci\`
 - Self-update launcheru ze stejného repa (`shaman12345677/Launcher`)
 - Cursor z oficiálního API (allowlist CDN; Cursor nepublikuje SHA256SUMS)
@@ -29,7 +29,7 @@ Windows exe **nejsou Authenticode podepsané** — uživatel zatím nemá kódov
 Postup: **Další informace** → **Přesto spustit**. Hash z `SHA256SUMS` na GitHub Release ověřte před spuštěním:
 
 ```powershell
-Get-FileHash .\SeznamAplikaci-1.0.15-win-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\SeznamAplikaci-1.0.16-win-x64-setup.exe -Algorithm SHA256
 ```
 
 Až bude certifikát, doplní se `CSC_LINK` / `CSC_KEY_PASSWORD` do Actions secrets a `forceCodeSigning` se zapne. Do té doby workflow nastavuje `CSC_IDENTITY_AUTO_DISCOVERY=false`.
@@ -50,8 +50,8 @@ Tag spustí `.github/workflows/release-windows.yml` na **windows-latest** (Mac h
 ```bash
 git checkout cursor/security-hardening-b410   # po mergi main
 # sjednoť verzi v windows/package.json a Info.plist
-git tag v1.0.15
-git push origin v1.0.15
+git tag v1.0.16
+git push origin v1.0.16
 ```
 
 Nebo ručně: Actions → **Release Windows** → `workflow_dispatch` s tagem existujícího releasu (přihraje setup/portable a **sloučí** `SHA256SUMS` s Mac assety, nepřepíše je).

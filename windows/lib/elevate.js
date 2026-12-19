@@ -153,13 +153,37 @@ try {
   });
 }
 
-async function elevateReplaceDirectory(sourceDir, destDir) {
+function uninstallKeyPath(appId, machine) {
+  const hive = machine ? 'HKLM:' : 'HKCU:';
+  return `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SeznamAplikaci.${appId}`;
+}
+
+function arpScript({ appId, name, version, installDir, exePath, machine }) {
+  const key = uninstallKeyPath(appId, machine);
+  const icon = `${exePath},0`;
+  const uninstall = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath '${String(installDir).replace(/'/g, "''")}' -Recurse -Force; Remove-Item -LiteralPath '${key.replace(/'/g, "''")}' -Recurse -Force"`;
+  return `
+$arp = ${psQuote(key)}
+New-Item -Path $arp -Force | Out-Null
+New-ItemProperty -Path $arp -Name DisplayName -Value ${psQuote(name)} -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $arp -Name DisplayVersion -Value ${psQuote(version || '')} -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $arp -Name Publisher -Value 'Samek Tomáš' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $arp -Name InstallLocation -Value ${psQuote(installDir)} -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $arp -Name DisplayIcon -Value ${psQuote(icon)} -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $arp -Name UninstallString -Value ${psQuote(uninstall)} -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $arp -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
+New-ItemProperty -Path $arp -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
+`;
+}
+
+async function elevateReplaceDirectory(sourceDir, destDir, arp = null) {
   const src = path.resolve(sourceDir);
   const dest = path.resolve(destDir);
   if (!fs.existsSync(src)) {
     throw new Error('Zdroj pro instalaci neexistuje.');
   }
   const parent = path.dirname(dest);
+  const arpBlock = arp ? arpScript({ ...arp, machine: true, installDir: dest }) : '';
   await runElevatedPowerShell(`
 $src = ${psQuote(src)}
 $dest = ${psQuote(dest)}
@@ -172,17 +196,57 @@ if (Test-Path -LiteralPath $dest) {
 }
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item -Path (Join-Path $src '*') -Destination $dest -Recurse -Force -ErrorAction Stop
+${arpBlock}
 `);
 }
 
-async function elevateRemoveDirectory(destDir) {
+async function elevateRemoveDirectory(destDir, appId = null) {
   const dest = path.resolve(destDir);
+  const key = appId ? uninstallKeyPath(appId, true) : '';
   await runElevatedPowerShell(`
 $dest = ${psQuote(dest)}
 if (Test-Path -LiteralPath $dest) {
   Remove-Item -LiteralPath $dest -Recurse -Force
 }
+${key ? `Remove-Item -LiteralPath ${psQuote(key)} -Recurse -Force -ErrorAction SilentlyContinue` : ''}
 `);
+}
+
+async function registerUserUninstall(arp) {
+  if (process.platform !== 'win32' || !arp?.appId) return;
+  const script = path.join(elevateWorkDir(), `arp-${Date.now()}.ps1`);
+  writePowerShellFile(script, `$ErrorActionPreference = 'Stop'\n${arpScript({ ...arp, machine: false })}`);
+  await new Promise((resolve, reject) => {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+      { windowsHide: true, env: cleanProcessEnv() },
+    );
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      try {
+        fs.unlinkSync(script);
+      } catch {
+        /* ignore */
+      }
+      if (code === 0) resolve();
+      else reject(new Error(`Zápis do seznamu aplikací selhal (kód ${code}).`));
+    });
+  });
+}
+
+function unregisterUserUninstall(appId) {
+  if (process.platform !== 'win32' || !appId) return;
+  const key = uninstallKeyPath(appId, false).replace(/^HKCU:/, 'HKCU');
+  try {
+    spawn(
+      'reg.exe',
+      ['delete', key, '/f'],
+      { windowsHide: true, env: cleanProcessEnv(), stdio: 'ignore' },
+    );
+  } catch {
+    /* ignore */
+  }
 }
 
 module.exports = {
@@ -195,4 +259,7 @@ module.exports = {
   elevateRemoveDirectory,
   elevateWorkDir,
   writePowerShellFile,
+  registerUserUninstall,
+  unregisterUserUninstall,
+  uninstallKeyPath,
 };

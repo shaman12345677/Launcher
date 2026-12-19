@@ -64,7 +64,9 @@ function makeRow(app, installed, lookup) {
       compareVersions(installed.version, remote.tag) < 0,
   );
   const canInstall = Boolean(
-    !isWebApp(app) && remote?.assetURL && (!installed || updateAvailable),
+    !isWebApp(app) &&
+      remote?.assetURL &&
+      (!installed || updateAvailable || installed.legacy),
   );
   return {
     app,
@@ -93,6 +95,7 @@ function releaseStatusText(row, { trashed = false } = {}) {
   if (row.lookup?.kind === 'release' && row.lookup.release?.macOnly && !row.lookup.release?.assetURL) {
     return 'JEN MACOS';
   }
+  if (row.canInstall && row.installed?.legacy && !row.updateAvailable) return 'PŘESUNOUT DO PROGRAM FILES';
   if (row.canInstall) return 'K DISPOZICI K INSTALACI';
   if (row.installed?.legacy) return 'NAINSTALOVÁNO (APPDATA)';
   if (row.installed) return 'NAINSTALOVÁNO';
@@ -195,7 +198,7 @@ class Library {
       cursor: this.cursor,
       settings: this.settings,
       version: process.env.npm_package_version || null,
-      updateCount: this.rows.filter((r) => r.updateAvailable).length,
+      updateCount: this.rows.filter((r) => r.updateAvailable || r.installed?.legacy).length,
     };
   }
 
@@ -256,9 +259,6 @@ class Library {
     this.rows[idx].progress = 0;
     this.rows[idx].message = 'Stahuji…';
     const wasLegacy = Boolean(row.installed?.legacy);
-    // Už nainstalované AppData kopie aktualizuj na místě — UAC/Program Files
-    // u nich na 1.0.13 padalo a update skončil hláškou i když AppData uspělo.
-    const targetRoot = row.installed?.installRoot || this.installRoot;
     try {
       const remote = row.lookup.release;
       const result = await installAsset({
@@ -269,9 +269,9 @@ class Library {
         sha256: remote.sha256,
         version: pretty(remote.tag),
         exeNames: row.app.exeNames || [],
-        root: targetRoot,
+        root: this.installRoot,
         legacyRoot: this.legacyInstallRoot,
-        allowAppDataFallback: !wasLegacy,
+        allowAppDataFallback: true,
         onProgress: (msg, p) => {
           this.rows[idx].message = msg;
           this.rows[idx].progress = p;
@@ -287,7 +287,7 @@ class Library {
         : result.usedAppDataFallback
           ? `Program Files se nepodařilo${result.fallbackReason ? ` (${result.fallbackReason})` : ''}. Nainstalováno do AppData.`
           : wasLegacy
-            ? 'Nainstalováno do Program Files. Stará kopie v AppData byla odstraněna.'
+            ? 'Přesunuto do Program Files. Stará kopie v AppData byla odstraněna.'
             : null;
       return this.snapshot();
     } catch (err) {

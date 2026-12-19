@@ -129,6 +129,13 @@ function cursorControl() {
   return '';
 }
 
+function installLabel(row) {
+  if (row.busy) return 'STAHUJI…';
+  if (row.installed?.legacy && !row.updateAvailable) return 'PŘESUNOUT';
+  if (row.installed) return 'AKTUALIZOVAT';
+  return 'INSTALOVAT';
+}
+
 function versionLabel(row) {
   if (isWeb(row)) return 'WEB';
   if (row.installed) return `V${esc(row.installed.version)}`;
@@ -152,7 +159,7 @@ function card(row) {
   } else {
     actions = `<div class="actions">
       ${row.installed || isWeb(row) ? `<button class="outline" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
-      ${row.canInstall ? `<button class="${row.installed ? 'fill' : 'outline'}" data-act="install" data-id="${esc(row.app.id)}" ${row.busy ? 'disabled' : ''}>${row.busy ? 'STAHUJI…' : row.installed ? 'AKTUALIZOVAT' : 'INSTALOVAT'}</button>` : ''}
+      ${row.canInstall ? `<button class="${row.installed ? 'fill' : 'outline'}" data-act="install" data-id="${esc(row.app.id)}" ${row.busy ? 'disabled' : ''}>${esc(installLabel(row))}</button>` : ''}
       ${!row.canInstall && row.app.storeURL ? `<button class="outline" data-act="external" data-url="${esc(row.app.storeURL)}">APP STORE</button>` : ''}
       <button class="icon-btn" data-act="pin" data-id="${esc(row.app.id)}" title="Připnout">${pinned ? icon('starFill') : icon('star')}</button>
       <div class="menu">
@@ -207,7 +214,7 @@ function tableLine(row) {
     <div class="msg">${row.published ? esc(formatDay(row.published)) : '—'}</div>
     <div class="actions">
       ${row.installed || isWeb(row) ? `<button class="compact" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
-      ${row.canInstall ? `<button class="compact" data-act="install" data-id="${esc(row.app.id)}" ${row.busy ? 'disabled' : ''}>${row.busy ? 'STAHUJI…' : row.installed ? 'AKTUALIZOVAT' : 'INSTALOVAT'}</button>` : ''}
+      ${row.canInstall ? `<button class="compact" data-act="install" data-id="${esc(row.app.id)}" ${row.busy ? 'disabled' : ''}>${esc(installLabel(row))}</button>` : ''}
     </div>
   </div>`;
 }
@@ -264,7 +271,7 @@ function detailPanel() {
       <div class="actions" style="margin-top:16px">
         ${row.installed || isWeb(row) ? `<button class="outline" data-act="open" data-id="${esc(row.app.id)}">OTEVŘÍT</button>` : ''}
         ${row.installed ? `<button class="outline" data-act="confirm-remove" data-id="${esc(row.app.id)}">ODINSTALOVAT</button>` : ''}
-        ${row.canInstall ? `<button class="fill" data-act="install" data-id="${esc(row.app.id)}">${row.busy ? 'STAHUJI…' : row.installed ? 'AKTUALIZOVAT' : 'INSTALOVAT'}</button>` : ''}
+        ${row.canInstall ? `<button class="fill" data-act="install" data-id="${esc(row.app.id)}">${esc(installLabel(row))}</button>` : ''}
       </div>
       ${row.message ? `<p class="msg">${esc(row.message)}</p>` : ''}
     </div>
@@ -272,7 +279,7 @@ function detailPanel() {
 }
 
 function noticesPanel() {
-  const notices = (state.rows || []).filter((r) => r.updateAvailable);
+  const notices = (state.rows || []).filter((r) => r.updateAvailable || r.installed?.legacy);
   return `<div class="overlay" data-act="close-notices">
     <div class="panel narrow" data-stop="1">
       ${panelHead('Oznámení', 'close-notices')}
@@ -280,9 +287,9 @@ function noticesPanel() {
         <div class="actions" style="margin:10px 0">
           <div style="flex:1">
             <div style="font-weight:600">${esc(row.app.name)}</div>
-            <div class="msg">${esc(row.installed?.version || '')} → ${esc(row.remoteVersion || '')}</div>
+            <div class="msg">${row.installed?.legacy && !row.updateAvailable ? 'Přesunout z AppData do Program Files' : `${esc(row.installed?.version || '')} → ${esc(row.remoteVersion || '')}`}</div>
           </div>
-          <button class="compact" data-act="install" data-id="${esc(row.app.id)}">${row.busy ? 'STAHUJI…' : 'AKTUALIZOVAT'}</button>
+          <button class="compact" data-act="install" data-id="${esc(row.app.id)}">${esc(installLabel(row))}</button>
         </div>`).join('')}
       ${notices.length ? `<button class="fill" data-act="install-all">${state.installingAll ? 'AKTUALIZUJI…' : 'AKTUALIZOVAT VŠE'}</button>` : ''}
       <p><button class="outline" data-act="check">${state.checking ? 'KONTROLUJI…' : 'ZKONTROLOVAT TEĎ'}</button></p>
@@ -316,7 +323,7 @@ function settingsPanel() {
       <div class="group">
         <div class="section">AKTUALIZACE</div>
         <label><input type="checkbox" data-act="check-on-launch" ${s.checkOnLaunch ? 'checked' : ''} /> Kontrolovat při spuštění</label>
-        <p class="msg">Nastavení je v %APPDATA%\\SeznamAplikaci. Nové aplikace z katalogu jdou do %ProgramFiles%\\SeznamAplikaci\\&lt;id&gt; (UAC). Už nainstalované kopie v %LOCALAPPDATA%\\Programs\\SeznamAplikaci se aktualizují na místě, bez UAC. Self-update launcheru se vypnout nedá.</p>
+        <p class="msg">Nastavení je v %APPDATA%\\SeznamAplikaci. Katalogové aplikace se instalují do %ProgramFiles%\\SeznamAplikaci\\&lt;id&gt; (UAC — zvol Ano). Pak jsou ve Windows Nastavení → Aplikace. Staré kopie v AppData přesuneš tlačítkem PŘESUNOUT. Self-update launcheru se vypnout nedá.</p>
         <p class="msg">Windows binárky zatím nejsou podepsané kódem — SmartScreen může zobrazit varování. Podrobnosti v README.</p>
         <button class="outline" data-act="check-launcher">ZKONTROLOVAT AKTUALIZACI LAUNCHERU</button>
       </div>
