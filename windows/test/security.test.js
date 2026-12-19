@@ -314,7 +314,7 @@ async function main() {
   assert.equal(scanned[sampleId].installRoot, legacyRoot);
   assert.equal(
     releaseStatusText(makeRow({ id: sampleId, name: 'Znaky', platforms: ['windows'] }, scanned[sampleId], { kind: 'none' })),
-    'NAINSTALOVÁNO (APPDATA — PŘI UPDATE DO PROGRAM FILES)',
+    'NAINSTALOVÁNO (APPDATA)',
   );
   const primaryDir = appDir(sampleId, primaryRoot);
   fs.mkdirSync(primaryDir, { recursive: true });
@@ -445,6 +445,15 @@ async function main() {
   assert.match(merged, /SeznamAplikaci-1\.0\.5-notarized\.dmg/);
   assert.match(merged, /SeznamAplikaci-1\.0\.5-win-x64-portable\.zip/);
   assert.ok(!merged.toLowerCase().includes('sha256sums\n'));
+
+  const { writePowerShellFile } = require('../lib/elevate');
+  const bomPath = path.join(dest, 'bom-check.ps1');
+  writePowerShellFile(bomPath, "Write-Output 'Tomáš'\n");
+  const bomBytes = fs.readFileSync(bomPath);
+  assert.equal(bomBytes[0], 0xef);
+  assert.equal(bomBytes[1], 0xbb);
+  assert.equal(bomBytes[2], 0xbf);
+  assert.ok(bomBytes.toString('utf8').includes('Tomáš'));
 
   const { writeReplacerScript } = require('../lib/updater');
   const replacerPath = writeReplacerScript(dest, dest, 'SeznamAplikaci.exe');

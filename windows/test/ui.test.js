@@ -71,5 +71,8 @@ assert.ok(installerJs.includes('async function removeTree'), 'mazání instalace
 assert.ok(!installerJs.includes('fs.rmSync(destDir'), 'placeInstalledTree nesmí mazat dest patched fs');
 assert.ok(libraryJs.includes('return { restart: true }'), 'setup self-update ukončí launcher');
 assert.ok(mainJs.includes('if (result.restart)'), 'main po self-update volá quit');
+assert.ok(libraryJs.includes('row.installed?.installRoot || this.installRoot'), 'update drží stávající install root');
+const elevateJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'elevate.js'), 'utf8');
+assert.ok(elevateJs.includes('\\uFEFF') || elevateJs.includes('\uFEFF'), 'PowerShell skripty s UTF-8 BOM');
 
 console.log('test-ui: OK');

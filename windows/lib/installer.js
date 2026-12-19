@@ -347,6 +347,7 @@ async function installAsset({
 
     let dest = appDir(id, installRoot);
     let usedFallback = false;
+    let fallbackReason = null;
     if (needsElevation(installRoot) && lower.endsWith('.zip')) {
       onProgress('Čekám na UAC (Program Files)…', 0.97);
     }
@@ -362,7 +363,8 @@ async function installAsset({
         legacyRoot &&
         path.resolve(legacyRoot) !== path.resolve(installRoot);
       if (!canFallback) throw err;
-      onProgress('UAC selhalo — instaluji do AppData…', 0.98);
+      fallbackReason = err && err.message ? String(err.message) : String(err);
+      onProgress('Program Files selhalo — instaluji do AppData…', 0.98);
       installRoot = legacyRoot;
       dest = appDir(id, installRoot);
       await placeInstalledTree(stage, dest, installRoot);
@@ -377,6 +379,7 @@ async function installAsset({
       installRoot,
       needsLaunchInstaller,
       usedAppDataFallback: usedFallback,
+      fallbackReason,
     };
   } finally {
     try {

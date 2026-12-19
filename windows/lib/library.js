@@ -94,7 +94,7 @@ function releaseStatusText(row, { trashed = false } = {}) {
     return 'JEN MACOS';
   }
   if (row.canInstall) return 'K DISPOZICI K INSTALACI';
-  if (row.installed?.legacy) return 'NAINSTALOVÁNO (APPDATA — PŘI UPDATE DO PROGRAM FILES)';
+  if (row.installed?.legacy) return 'NAINSTALOVÁNO (APPDATA)';
   if (row.installed) return 'NAINSTALOVÁNO';
   if (trashed) return 'JE V KOŠI';
   switch (row.lookup?.kind) {
@@ -256,6 +256,9 @@ class Library {
     this.rows[idx].progress = 0;
     this.rows[idx].message = 'Stahuji…';
     const wasLegacy = Boolean(row.installed?.legacy);
+    // Už nainstalované AppData kopie aktualizuj na místě — UAC/Program Files
+    // u nich na 1.0.13 padalo a update skončil hláškou i když AppData uspělo.
+    const targetRoot = row.installed?.installRoot || this.installRoot;
     try {
       const remote = row.lookup.release;
       const result = await installAsset({
@@ -266,8 +269,9 @@ class Library {
         sha256: remote.sha256,
         version: pretty(remote.tag),
         exeNames: row.app.exeNames || [],
-        root: this.installRoot,
+        root: targetRoot,
         legacyRoot: this.legacyInstallRoot,
+        allowAppDataFallback: !wasLegacy,
         onProgress: (msg, p) => {
           this.rows[idx].message = msg;
           this.rows[idx].progress = p;
@@ -281,7 +285,7 @@ class Library {
       this.rows[after].message = result.needsLaunchInstaller
         ? 'Balíček ověřen. Spouštím oficiální instalátor (jen ten soubor, nic dalšího).'
         : result.usedAppDataFallback
-          ? 'UAC pro Program Files nepřišlo — nainstalováno do AppData. Při příštím update zkus znovu (Ano v UAC).'
+          ? `Program Files se nepodařilo${result.fallbackReason ? ` (${result.fallbackReason})` : ''}. Nainstalováno do AppData.`
           : wasLegacy
             ? 'Nainstalováno do Program Files. Stará kopie v AppData byla odstraněna.'
             : null;

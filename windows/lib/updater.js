@@ -18,7 +18,7 @@ const {
 } = require('./security');
 const { lookupRelease, downloadToFile } = require('./github');
 const { extractZip } = require('./unzip');
-const { needsElevation, psQuote } = require('./elevate');
+const { needsElevation, psQuote, writePowerShellFile } = require('./elevate');
 
 async function lookupSelfUpdate(currentVersion, arch = currentArch()) {
   const offer = await lookupRelease(UPDATE_REPO_FULL, {
@@ -90,7 +90,7 @@ function writeReplacerScript(sourceDir, targetDir, exeName) {
     `Start-Process -FilePath ${psQuote(path.join(targetDir, exeName))} -WorkingDirectory ${psQuote(targetDir)}`,
     `Remove-Item -LiteralPath ${psQuote(script)} -Force -ErrorAction SilentlyContinue`,
   ].join('\r\n');
-  fs.writeFileSync(script, body, 'utf8');
+  writePowerShellFile(script, body);
   return script;
 }
 

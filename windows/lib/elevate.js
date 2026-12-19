@@ -41,6 +41,15 @@ function elevateWorkDir() {
 }
 
 /**
+ * Windows PowerShell 5.1 reads a UTF-8 script without BOM as the system ANSI
+ * code page. Paths like C:\Users\Tomáš Samek\... then break and elevation
+ * fails even after the user accepts UAC.
+ */
+function writePowerShellFile(filePath, body) {
+  fs.writeFileSync(filePath, `\uFEFF${String(body)}`, 'utf8');
+}
+
+/**
  * Run a PowerShell body elevated via ProcessStartInfo Verb=runas.
  * Nested `Start-Process -Verb RunAs` from a hidden powershell often never
  * shows the UAC prompt and fails silently — .NET Start + UseShellExecute is reliable.
@@ -65,7 +74,7 @@ ${scriptBody}
   exit 1
 }
 `;
-  fs.writeFileSync(scriptPath, full, 'utf8');
+  writePowerShellFile(scriptPath, full);
 
   // Separate launcher so the elevated process is clearly requesting admin.
   const launcher = `$ErrorActionPreference = 'Stop'
@@ -92,7 +101,7 @@ try {
   exit 1
 }
 `;
-  fs.writeFileSync(launcherPath, launcher, 'utf8');
+  writePowerShellFile(launcherPath, launcher);
 
   return new Promise((resolve, reject) => {
     // Visible-enough host: windowsHide false so ShellExecute/UAC can attach.
@@ -185,4 +194,5 @@ module.exports = {
   elevateReplaceDirectory,
   elevateRemoveDirectory,
   elevateWorkDir,
+  writePowerShellFile,
 };
