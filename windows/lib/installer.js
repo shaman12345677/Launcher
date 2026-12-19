@@ -14,6 +14,7 @@ const {
   assertPathInside,
   findMainExecutable,
   cleanProcessEnv,
+  isInstallerPackage,
   APP_ID,
 } = require('./security');
 const { downloadToFile } = require('./github');
@@ -61,6 +62,9 @@ function readInstallRecord(id, root = installRootDir()) {
   try {
     const rec = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (rec.id !== id) return null;
+    if (rec.launchPath && path.isAbsolute(rec.launchPath) && fs.existsSync(rec.launchPath)) {
+      return { ...rec, url: rec.launchPath, dir, installRoot: root };
+    }
     const exe = rec.exe ? path.join(dir, rec.exe) : null;
     if (exe && fs.existsSync(exe)) {
       assertPathInside(exe, dir);
@@ -327,7 +331,7 @@ async function installAsset({
       fs.copyFileSync(packagePath, copied);
       exeRel = assetName;
       kind = lower.endsWith('.msi') ? 'msi' : 'installer-or-portable-exe';
-      needsLaunchInstaller = /setup|nsis|installer/i.test(assetName) || lower.endsWith('.msi');
+      needsLaunchInstaller = isInstallerPackage(copied) || lower.endsWith('.msi');
       onProgress(
         needsElevation(installRoot) ? 'Zapisuji do Program Files (UAC)…' : 'Instaluji…',
         0.95,
@@ -371,13 +375,52 @@ async function installAsset({
       usedFallback = true;
     }
 
+    let launchPath = path.join(dest, exeRel);
+    if (needsLaunchInstaller) {
+      onProgress('Spouštím instalátor…', 0.99);
+      await runWindowsInstaller(launchPath);
+      const resolved = await resolveInstalledAppExe({
+        name,
+        exeNames,
+        installDir: dest,
+      });
+      if (resolved) {
+        launchPath = resolved;
+        const inside = (() => {
+          try {
+            assertPathInside(resolved, dest);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+        writeInstallRecord(dest, {
+          id,
+          name,
+          version,
+          exe: inside ? path.relative(dest, resolved) : exeRel,
+          launchPath: resolved,
+          installedAt: new Date().toISOString(),
+          kind,
+        });
+      }
+    }
+
+    if (launchPath && fs.existsSync(launchPath) && !isInstallerPackage(launchPath)) {
+      try {
+        await ensureDesktopShortcut({ name, exePath: launchPath });
+      } catch {
+        /* shortcut is optional */
+      }
+    }
+
     return {
       bundleID: id,
       name,
       version,
-      url: path.join(dest, exeRel),
+      url: launchPath,
       installRoot,
-      needsLaunchInstaller,
+      needsLaunchInstaller: false,
       usedAppDataFallback: usedFallback,
       fallbackReason,
     };
@@ -422,10 +465,81 @@ function copyTree(src, dest) {
   }
 }
 
+function clearZoneIdentifierTree(dir) {
+  if (process.platform !== 'win32' || !dir) return;
+  const { rawFs } = require('./unzip');
+  const rfs = rawFs();
+  const stack = [dir];
+  while (stack.length) {
+    const current = stack.pop();
+    let entries = [];
+    try {
+      entries = rfs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      const full = path.join(current, ent.name);
+      if (ent.name.toLowerCase().endsWith('.asar')) {
+        clearZoneIdentifier(full);
+        continue;
+      }
+      if (ent.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      clearZoneIdentifier(full);
+    }
+  }
+}
+
 function openInstalled(exePath, roots = allowedRoots()) {
-  assertInsideAny(exePath, roots);
+  const extra = path.dirname(exePath);
+  const allRoots = Array.isArray(roots) ? [...roots, extra] : [roots, extra];
+  assertInsideAny(exePath, allRoots);
   if (!fs.existsSync(exePath)) {
     throw new Error('Aplikace už na disku není.');
+  }
+  if (isInstallerPackage(exePath)) {
+    throw new Error('Tenhle soubor je instalátor, ne aplikace.');
+  }
+  clearZoneIdentifier(exePath);
+  try {
+    clearZoneIdentifierTree(path.dirname(exePath));
+  } catch {
+    /* ignore */
+  }
+  if (process.platform === 'win32') {
+    try {
+      const electron = require('electron');
+      if (electron?.shell?.openPath) {
+        Promise.resolve(electron.shell.openPath(exePath)).catch(() => {});
+        return;
+      }
+    } catch {
+      /* node tests */
+    }
+    const { psQuote } = require('./elevate');
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        `Start-Process -FilePath ${psQuote(exePath)} -WorkingDirectory ${psQuote(path.dirname(exePath))}`,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: cleanProcessEnv(),
+      },
+    );
+    child.unref();
+    return;
   }
   const child = spawn(exePath, [], {
     detached: true,
@@ -435,6 +549,196 @@ function openInstalled(exePath, roots = allowedRoots()) {
     windowsHide: false,
   });
   child.unref();
+}
+
+function runPowerShell(command, { timeoutMs = 120000 } = {}) {
+  const { writePowerShellFile, elevateWorkDir } = require('./elevate');
+  const script = path.join(elevateWorkDir(), `run-${Date.now()}-${Math.random().toString(16).slice(2)}.ps1`);
+  writePowerShellFile(script, command);
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script],
+      { windowsHide: true, env: cleanProcessEnv(), stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    child.stdout?.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+      reject(new Error('PowerShell timeout.'));
+    }, timeoutMs);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      try {
+        fs.unlinkSync(script);
+      } catch {
+        /* ignore */
+      }
+      if (code === 0) resolve(stdout.trim());
+      else reject(new Error(stdout.trim() || `PowerShell kód ${code}`));
+    });
+  });
+}
+
+async function runWindowsInstaller(exePath) {
+  if (process.platform !== 'win32') return;
+  clearZoneIdentifier(exePath);
+  const { psQuote } = require('./elevate');
+  const lower = path.basename(exePath).toLowerCase();
+  const silent = lower.endsWith('.msi')
+    ? ''
+    : isWindowsInstallerInno(exePath)
+      ? "-ArgumentList '/VERYSILENT','/NORESTART'"
+      : "-ArgumentList '/S'";
+  try {
+    await runPowerShell(
+      `Start-Process -FilePath ${psQuote(exePath)} ${silent} -Wait`,
+      { timeoutMs: 300000 },
+    );
+  } catch {
+    await runPowerShell(`Start-Process -FilePath ${psQuote(exePath)} -Wait`, { timeoutMs: 300000 });
+  }
+}
+
+function isWindowsInstallerInno(filePath) {
+  try {
+    const { rawFs } = require('./unzip');
+    const rfs = rawFs();
+    const st = rfs.statSync(filePath);
+    const len = Math.min(st.size, 1024 * 1024);
+    const buf = Buffer.alloc(len);
+    const fd = rfs.openSync(filePath, 'r');
+    rfs.readSync(fd, buf, 0, len, 0);
+    rfs.closeSync(fd);
+    return buf.includes(Buffer.from('Inno Setup'));
+  } catch {
+    return false;
+  }
+}
+
+async function shortcutTarget(lnkPath) {
+  if (process.platform !== 'win32' || !lnkPath || !fs.existsSync(lnkPath)) return null;
+  const { psQuote } = require('./elevate');
+  try {
+    const target = await runPowerShell(
+      `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${psQuote(lnkPath)}); Write-Output $s.TargetPath`,
+      { timeoutMs: 15000 },
+    );
+    return target && fs.existsSync(target) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+function desktopDirCandidates() {
+  const home = os.homedir();
+  return [
+    path.join(home, 'Desktop'),
+    path.join(home, 'Plocha'),
+    process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'Desktop') : null,
+    process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'OneDrive', 'Desktop') : null,
+    process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'OneDrive', 'Plocha') : null,
+  ].filter(Boolean);
+}
+
+async function resolveDesktopDir() {
+  if (process.platform !== 'win32') return desktopDirCandidates()[0];
+  try {
+    const dir = await runPowerShell("[Environment]::GetFolderPath('Desktop')", { timeoutMs: 10000 });
+    if (dir) return dir;
+  } catch {
+    /* fallback */
+  }
+  return desktopDirCandidates().find((d) => fs.existsSync(d)) || desktopDirCandidates()[0];
+}
+
+function safeShortcutName(name) {
+  return String(name || 'Aplikace')
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || 'Aplikace';
+}
+
+async function findAppShortcut(name) {
+  const lnkName = `${safeShortcutName(name)}.lnk`;
+  const dirs = desktopDirCandidates();
+  try {
+    dirs.unshift(await resolveDesktopDir());
+  } catch {
+    /* ignore */
+  }
+  const startMenu = process.env.APPDATA
+    ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+    : null;
+  if (startMenu) dirs.push(startMenu);
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const lnk = path.join(dir, lnkName);
+    const target = await shortcutTarget(lnk);
+    if (target && !isInstallerPackage(target)) return target;
+  }
+  return null;
+}
+
+async function resolveInstalledAppExe({ name, exeNames = [], installDir }) {
+  if (installDir && fs.existsSync(installDir)) {
+    const local = findMainExecutable(installDir, exeNames);
+    if (local && !isInstallerPackage(local)) return local;
+  }
+  const fromShortcut = await findAppShortcut(name);
+  if (fromShortcut) return fromShortcut;
+  const guesses = [];
+  const localApp = process.env.LOCALAPPDATA;
+  const pf = process.env.ProgramW6432 || process.env.PROGRAMFILES;
+  for (const exeName of exeNames) {
+    if (localApp) {
+      guesses.push(path.join(localApp, 'Programs', name, exeName));
+      guesses.push(path.join(localApp, name, exeName));
+    }
+    if (pf) guesses.push(path.join(pf, name, exeName));
+  }
+  for (const candidate of guesses) {
+    if (fs.existsSync(candidate) && !isInstallerPackage(candidate)) return candidate;
+  }
+  return null;
+}
+
+async function ensureDesktopShortcut({ name, exePath }) {
+  if (process.platform !== 'win32' || !exePath || !fs.existsSync(exePath)) return false;
+  if (isInstallerPackage(exePath)) return false;
+  const desktop = await resolveDesktopDir();
+  if (!desktop) return false;
+  fs.mkdirSync(desktop, { recursive: true });
+  const lnk = path.join(desktop, `${safeShortcutName(name)}.lnk`);
+  if (fs.existsSync(lnk)) {
+    const existing = await shortcutTarget(lnk);
+    if (existing) return false;
+  }
+  const { psQuote } = require('./elevate');
+  await runPowerShell(
+    [
+      `$desktop = ${psQuote(desktop)}`,
+      `$lnk = Join-Path $desktop ${psQuote(`${safeShortcutName(name)}.lnk`)}`,
+      'if (Test-Path -LiteralPath $lnk) { exit 0 }',
+      '$s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)',
+      `$s.TargetPath = ${psQuote(exePath)}`,
+      `$s.WorkingDirectory = ${psQuote(path.dirname(exePath))}`,
+      `$s.IconLocation = ${psQuote(`${exePath},0`)}`,
+      '$s.Save()',
+    ].join('\n'),
+    { timeoutMs: 15000 },
+  );
+  return true;
 }
 
 function clearZoneIdentifier(filePath) {
@@ -563,5 +867,7 @@ module.exports = {
   launchSetup,
   trashDir,
   spawnDetached,
+  ensureDesktopShortcut,
+  resolveInstalledAppExe,
   LAUNCHER_ID,
 };

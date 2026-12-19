@@ -289,9 +289,6 @@ class Library {
           : wasLegacy
             ? 'Nainstalováno do Program Files. Stará kopie v AppData byla odstraněna.'
             : null;
-      if (result.needsLaunchInstaller) {
-        launchSetup(result.url, allowedRoots(this.installRoot, this.legacyInstallRoot));
-      }
       return this.snapshot();
     } catch (err) {
       this.rows[idx].busy = false;
@@ -301,15 +298,15 @@ class Library {
     }
   }
 
-  resolveOpenPath(row) {
+  async resolveOpenPath(row) {
     const pathMod = require('path');
-    const { isSetupPackageName, findMainExecutable } = require('./security');
+    const { isInstallerPackage, findMainExecutable } = require('./security');
+    const { resolveInstalledAppExe } = require('./installer');
     let exePath = row.installed?.url;
-    if (!exePath) return null;
-    if (!isSetupPackageName(pathMod.basename(exePath))) return exePath;
-    // Starší instalace uložily setup.exe jako „app“ — OTEVŘÍT by spouštělo instalátor dokola.
-    const candidates = [pathMod.dirname(exePath)];
-    for (const root of [row.installed.installRoot, this.installRoot, this.legacyInstallRoot]) {
+    if (exePath && fs.existsSync(exePath) && !isInstallerPackage(exePath)) return exePath;
+    const candidates = [];
+    if (exePath) candidates.push(pathMod.dirname(exePath));
+    for (const root of [row.installed?.installRoot, this.installRoot, this.legacyInstallRoot]) {
       if (!root) continue;
       try {
         candidates.push(appDir(row.app.id, root));
@@ -319,12 +316,18 @@ class Library {
     }
     for (const dir of candidates) {
       const found = findMainExecutable(dir, row.app.exeNames || []);
-      if (found && !isSetupPackageName(pathMod.basename(found))) return found;
+      if (found && !isInstallerPackage(found)) return found;
     }
-    return null;
+    return resolveInstalledAppExe({
+      name: row.app.name,
+      exeNames: row.app.exeNames || [],
+      installDir: row.installed?.installRoot
+        ? appDir(row.app.id, row.installed.installRoot)
+        : null,
+    });
   }
 
-  open(id) {
+  async open(id) {
     const row = this.rows.find((r) => r.app.id === id);
     if (isWebApp(row?.app)) {
       const opens = { ...(this.settings.opens || {}) };
@@ -333,10 +336,10 @@ class Library {
       return { kind: 'web', url: row.app.webURL };
     }
     if (!row?.installed?.url) throw new Error('Aplikace není nainstalovaná.');
-    const exePath = this.resolveOpenPath(row);
+    const exePath = await this.resolveOpenPath(row);
     if (!exePath) {
       throw new Error(
-        'Nainstalovaný soubor je instalátor (setup), ne aplikace. Odinstaluj a nainstaluj znovu — stáhne se portable.',
+        'Nenašel jsem spustitelný soubor aplikace. Zástupce na ploše může fungovat — zkus Odinstalovat a Instalovat znovu.',
       );
     }
     const opens = { ...(this.settings.opens || {}) };
@@ -347,7 +350,9 @@ class Library {
     if (idx >= 0 && this.rows[idx].message && /UAC/i.test(this.rows[idx].message)) {
       this.rows[idx].message = null;
     }
-    openInstalled(exePath, allowedRoots(this.installRoot, this.legacyInstallRoot));
+    const roots = allowedRoots(this.installRoot, this.legacyInstallRoot);
+    roots.push(path.dirname(exePath));
+    openInstalled(exePath, roots);
     return { kind: 'app' };
   }
 

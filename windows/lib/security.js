@@ -302,6 +302,50 @@ function isSetupPackageName(name) {
 }
 
 /**
+ * NSIS/Inno payload even when the GitHub asset is named *portable.exe
+ * (Znaky 1.0.6 windows-x64-portable.exe is Nullsoft, not a real app).
+ */
+function isWindowsInstallerBinary(filePath) {
+  if (!filePath) return false;
+  let rfs = fs;
+  try {
+    rfs = require('original-fs');
+  } catch {
+    /* node / tests */
+  }
+  let fd;
+  try {
+    const st = rfs.statSync(filePath);
+    if (!st.isFile() || st.size < 64) return false;
+    const len = Math.min(st.size, 1024 * 1024);
+    const buf = Buffer.alloc(len);
+    fd = rfs.openSync(filePath, 'r');
+    rfs.readSync(fd, buf, 0, len, 0);
+    return (
+      buf.includes(Buffer.from('Nullsoft')) ||
+      buf.includes(Buffer.from('NSIS')) ||
+      buf.includes(Buffer.from('Inno Setup'))
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        rfs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function isInstallerPackage(filePath) {
+  const base = path.basename(String(filePath || ''));
+  if (isSetupPackageName(base) || base.toLowerCase().endsWith('.msi')) return true;
+  return isWindowsInstallerBinary(filePath);
+}
+
+/**
  * @param {string} name
  * @param {string} arch
  * @param {{ preferSetup?: boolean }} [opts]
@@ -505,6 +549,7 @@ function findMainExecutable(root, preferredNames = []) {
       if (lower.includes('uninstall') || lower.includes('update') || lower.includes('crash')) {
         continue;
       }
+      if (isSetupPackageName(ent.name) || isWindowsInstallerBinary(full)) continue;
       found.push(full);
     }
   }
@@ -556,6 +601,8 @@ module.exports = {
   isMacPackageName,
   macOnly,
   isSetupPackageName,
+  isWindowsInstallerBinary,
+  isInstallerPackage,
   rankWindowsAsset,
   pickWindowsAsset,
   publicHeaders,

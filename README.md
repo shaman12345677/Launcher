@@ -4,7 +4,7 @@ Launcher vlastních aplikací. Katalog a aktualizace z anonymních veřejných G
 
 | Platforma | Složka | Build |
 |-----------|--------|--------|
-| macOS | `Sources/`, `./build.sh` | na Macu (SwiftUI). Aktuálně 1.0.14. |
+| macOS | `Sources/`, `./build.sh` | na Macu (SwiftUI). Aktuálně 1.0.15. |
 | Windows | `windows/` | GitHub Actions `windows-latest` (installer + portable zip, x64 i arm64). |
 
 Sdílený katalog: `catalog/apps.json`.

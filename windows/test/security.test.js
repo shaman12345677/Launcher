@@ -35,6 +35,8 @@ const {
   hashForAsset,
   isAllowedDownloadURL,
   isAllowedWebOpenURL,
+  isWindowsInstallerBinary,
+  isInstallerPackage,
 } = require('../lib/security');
 const { loadCatalog, isWebApp } = require('../lib/catalog');
 const { Library, releaseStatusText, makeRow, compareNames, unavailableHere } = require('../lib/library');
@@ -336,6 +338,13 @@ async function main() {
   assert.equal(preferPrimary[sampleId].version, '1.0.6');
 
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-zip-'));
+  const nsisFake = path.join(dest, 'Znaky-1.0.6-windows-x64-portable.exe');
+  fs.writeFileSync(nsisFake, Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200), Buffer.from('NullsoftInst')]));
+  assert.ok(isWindowsInstallerBinary(nsisFake), 'NSIS portable.exe musí být instalátor');
+  assert.ok(isInstallerPackage(nsisFake));
+  const appFake = path.join(dest, 'Znaky.exe');
+  fs.writeFileSync(appFake, Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200), Buffer.from('not-an-installer')]));
+  assert.ok(!isWindowsInstallerBinary(appFake));
   assertSafeZipEntry('Seznam Aplikací/Seznam Aplikací.exe', dest);
   expectThrow(() => assertSafeZipEntry('../evil.exe', dest), /\.\./);
   expectThrow(() => assertSafeZipEntry('/tmp/evil', dest), /Absolutní/);

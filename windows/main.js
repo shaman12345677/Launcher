@@ -277,7 +277,7 @@ ipcMain.handle('library:installAll', async () => {
 });
 
 ipcMain.handle('library:open', async (_e, id) => {
-  const result = library.open(id);
+  const result = await library.open(id);
   if (result?.kind === 'web') {
     await openHttps(result.url);
   }
