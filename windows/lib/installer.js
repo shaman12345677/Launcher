@@ -22,8 +22,10 @@ const { extractZip } = require('./unzip');
 const { ensureInstallRoot } = require('./settings');
 const {
   needsElevation,
+  isUnderProgramFiles,
   elevateReplaceDirectory,
   elevateRemoveDirectory,
+  ensureUserWritableInstallRoot,
   registerUserUninstall,
   unregisterUserUninstall,
 } = require('./elevate');
@@ -308,6 +310,14 @@ async function installAsset({
     requireMatchingSha256(actual, sha256, assetName);
 
     let installRoot = root;
+    if (needsElevation(installRoot)) {
+      onProgress('Připravuji složku v Program Files…', 0.93);
+      try {
+        await ensureUserWritableInstallRoot(installRoot);
+      } catch (err) {
+        if (!allowAppDataFallback) throw err;
+      }
+    }
     const stage = path.join(work, 'stage');
     fs.mkdirSync(stage, { recursive: true });
 
@@ -363,6 +373,8 @@ async function installAsset({
     };
     if (needsElevation(installRoot)) {
       onProgress('Čekám na UAC (Program Files)…', 0.97);
+    } else if (process.platform === 'win32' && isUnderProgramFiles(installRoot)) {
+      onProgress('Instaluji do Program Files…', 0.97);
     }
     try {
       await placeInstalledTree(stage, dest, installRoot, {

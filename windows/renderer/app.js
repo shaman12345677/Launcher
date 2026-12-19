@@ -323,7 +323,7 @@ function settingsPanel() {
       <div class="group">
         <div class="section">AKTUALIZACE</div>
         <label><input type="checkbox" data-act="check-on-launch" ${s.checkOnLaunch ? 'checked' : ''} /> Kontrolovat při spuštění</label>
-        <p class="msg">Nastavení je v %APPDATA%\\SeznamAplikaci. Katalogové aplikace se instalují do %ProgramFiles%\\SeznamAplikaci\\&lt;id&gt; (UAC — zvol Ano). Pak jsou ve Windows Nastavení → Aplikace. Staré kopie v AppData přesuneš tlačítkem PŘESUNOUT. Self-update launcheru se vypnout nedá.</p>
+        <p class="msg">Nastavení je v %APPDATA%\\SeznamAplikaci. Katalogové aplikace se instalují do %ProgramFiles%\\SeznamAplikaci\\&lt;id&gt; a jsou ve Windows Nastavení → Aplikace. UAC je jen při instalaci nebo aktualizaci launcheru, ne u každé app. Staré kopie v AppData přesuneš tlačítkem PŘESUNOUT. Self-update launcheru se vypnout nedá.</p>
         <p class="msg">Windows binárky zatím nejsou podepsané kódem — SmartScreen může zobrazit varování. Podrobnosti v README.</p>
         <button class="outline" data-act="check-launcher">ZKONTROLOVAT AKTUALIZACI LAUNCHERU</button>
       </div>

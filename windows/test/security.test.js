@@ -44,7 +44,7 @@ const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
 const { scanInstalled, writeInstallRecord, appDir } = require('../lib/installer');
-const { needsElevation, isUnderProgramFiles, uninstallKeyPath } = require('../lib/elevate');
+const { needsElevation, isUnderProgramFiles, uninstallKeyPath, canWriteDir } = require('../lib/elevate');
 
 function expectThrow(fn, re) {
   let threw = false;
@@ -296,6 +296,9 @@ async function main() {
   );
   assert.equal(isUnderProgramFiles(path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci')), false);
   assert.equal(needsElevation(path.join('/tmp/home', 'apps')), false);
+  const writable = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-writable-'));
+  assert.equal(canWriteDir(writable), true);
+  assert.equal(needsElevation(writable), false);
 
   const primaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-pf-'));
   const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-legacy-'));

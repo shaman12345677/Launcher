@@ -28,8 +28,64 @@ function isUnderProgramFiles(targetPath) {
   });
 }
 
+function canWriteDir(dir) {
+  if (!dir) return false;
+  const probe = path.join(dir, `.write-${process.pid}-${Date.now()}`);
+  let createdDir = false;
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+      createdDir = true;
+    }
+    fs.writeFileSync(probe, '1');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    try {
+      fs.unlinkSync(probe);
+    } catch {
+      /* ignore */
+    }
+    if (createdDir) {
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        /* ignore */
+      }
+    }
+    return false;
+  }
+}
+
 function needsElevation(targetPath) {
-  return process.platform === 'win32' && isUnderProgramFiles(targetPath);
+  if (process.platform !== 'win32' || !isUnderProgramFiles(targetPath)) return false;
+  return !canWriteDir(targetPath);
+}
+
+function grantCurrentUserModifyScript(root) {
+  return `
+$root = ${psQuote(root)}
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if (-not (Test-Path -LiteralPath $root)) {
+  New-Item -ItemType Directory -Force -Path $root | Out-Null
+}
+& icacls.exe $root /grant "*$($sid):(OI)(CI)M" /T | Out-Null
+if ($LASTEXITCODE -ne 0) {
+  throw "Nelze nastavit práva zápisu na $root (icacls $LASTEXITCODE)."
+}
+`;
+}
+
+async function ensureUserWritableInstallRoot(root) {
+  if (process.platform !== 'win32' || !root) return;
+  if (canWriteDir(root)) return;
+  if (!isUnderProgramFiles(root)) {
+    throw new Error(`Nelze zapisovat do ${root}.`);
+  }
+  await runElevatedPowerShell(grantCurrentUserModifyScript(root));
+  if (!canWriteDir(root)) {
+    throw new Error('Složka Program Files\\SeznamAplikaci pořád není zapisovatelná.');
+  }
 }
 
 function elevateWorkDir() {
@@ -253,7 +309,10 @@ module.exports = {
   psQuote,
   programFilesCandidates,
   isUnderProgramFiles,
+  canWriteDir,
   needsElevation,
+  ensureUserWritableInstallRoot,
+  grantCurrentUserModifyScript,
   runElevatedPowerShell,
   elevateReplaceDirectory,
   elevateRemoveDirectory,

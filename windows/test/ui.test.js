@@ -38,6 +38,8 @@ assert.equal(
   'bez rcedit zůstane v .exe výchozí Electron ikona (zástupce na ploše)',
 );
 assert.equal(pkg.build.nsis.installerIcon, 'build/icon.ico');
+assert.equal(pkg.build.nsis.include, 'build/installer.nsh');
+assert.ok(fs.existsSync(path.join(__dirname, '..', 'build', 'installer.nsh')));
 assert.ok(mainJs.includes('autoHideMenuBar: true'));
 assert.ok(!mainJs.includes('buildMenu'));
 assert.ok(appJs.includes('seznam://icons/'), 'katalogové ikony z embedded Resources/icons');
@@ -76,5 +78,7 @@ assert.ok(libraryJs.includes('installed.legacy'), 'AppData kopie lze přesunout 
 assert.ok(mainJs.includes('r.installed?.legacy'), 'aktualizovat vše přesune i AppData kopie');
 const elevateJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'elevate.js'), 'utf8');
 assert.ok(elevateJs.includes('\\uFEFF') || elevateJs.includes('\uFEFF'), 'PowerShell skripty s UTF-8 BOM');
+assert.ok(elevateJs.includes('ensureUserWritableInstallRoot'), 'Program Files bez UAC u každé app');
+assert.ok(installerJs.includes('ensureUserWritableInstallRoot'), 'instalace nejdřív připraví zapisovatelnou složku');
 
 console.log('test-ui: OK');
