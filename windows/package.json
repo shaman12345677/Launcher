@@ -1,8 +1,8 @@
 {
   "name": "seznam-aplikaci",
-  "version": "1.0.12",
+  "version": "1.0.19",
   "description": "Seznam Aplikací — launcher a seznam vlastních Windows aplikací",
-  "author": "Tomáš Samek",
+  "author": "Samek Tomáš",
   "license": "UNLICENSED",
   "homepage": "https://github.com/shaman12345677/Launcher",
   "repository": {
@@ -91,6 +91,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Seznam Aplikací",
       "uninstallDisplayName": "Seznam Aplikací",
+      "include": "build/installer.nsh",
       "artifactName": "SeznamAplikaci-${version}-win-${arch}-setup.${ext}"
     }
   }

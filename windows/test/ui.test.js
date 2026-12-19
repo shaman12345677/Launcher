@@ -38,6 +38,13 @@ assert.equal(
   'bez rcedit zůstane v .exe výchozí Electron ikona (zástupce na ploše)',
 );
 assert.equal(pkg.build.nsis.installerIcon, 'build/icon.ico');
+assert.equal(pkg.build.nsis.include, 'build/installer.nsh');
+assert.equal(pkg.author, 'Samek Tomáš', 'vydavatel launcheru v Nastavení → Aplikace');
+assert.ok(
+  fs.readFileSync(path.join(__dirname, '..', 'build', 'installer.nsh'), 'utf8').includes('Publisher" "Samek Tomáš"'),
+  'NSIS zapíše Publisher Samek Tomáš',
+);
+assert.ok(fs.existsSync(path.join(__dirname, '..', 'build', 'installer.nsh')));
 assert.ok(mainJs.includes('autoHideMenuBar: true'));
 assert.ok(!mainJs.includes('buildMenu'));
 assert.ok(appJs.includes('seznam://icons/'), 'katalogové ikony z embedded Resources/icons');
@@ -64,5 +71,22 @@ for (let i = 0; i < icoCount; i += 1) {
   assert.ok(bpp === 32 || bpp === 0, `ICO #${i} bpp`);
 }
 assert.ok(fs.statSync(path.join(__dirname, '..', '..', 'Resources', 'AppIcon.icns')).size > 10_000);
+
+const installerJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'installer.js'), 'utf8');
+const libraryJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'library.js'), 'utf8');
+assert.ok(installerJs.includes('async function removeTree'), 'mazání instalace přes original-fs');
+assert.ok(!installerJs.includes('fs.rmSync(destDir'), 'placeInstalledTree nesmí mazat dest patched fs');
+assert.ok(libraryJs.includes('return { restart: true }'), 'setup self-update ukončí launcher');
+assert.ok(mainJs.includes('if (result.restart)'), 'main po self-update volá quit');
+assert.ok(libraryJs.includes('root: this.installRoot'), 'katalog instaluje do Program Files');
+assert.ok(libraryJs.includes('installed.legacy'), 'AppData kopie lze přesunout i bez nové verze');
+assert.ok(mainJs.includes('r.installed?.legacy'), 'aktualizovat vše přesune i AppData kopie');
+const elevateJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'elevate.js'), 'utf8');
+assert.ok(elevateJs.includes("Publisher -Value 'Samek Tomáš'"), 'katalogové appky mají stejného vydavatele');
+assert.ok(elevateJs.includes('EstimatedSize'), 'katalogové appky zapisují velikost do Nastavení → Aplikace');
+assert.ok(mainJs.includes('refreshUninstallEntries'), 'start launcheru doplní EstimatedSize u starších instalací');
+assert.ok(elevateJs.includes('\\uFEFF') || elevateJs.includes('\uFEFF'), 'PowerShell skripty s UTF-8 BOM');
+assert.ok(elevateJs.includes('ensureUserWritableInstallRoot'), 'Program Files bez UAC u každé app');
+assert.ok(installerJs.includes('ensureUserWritableInstallRoot'), 'instalace nejdřív připraví zapisovatelnou složku');
 
 console.log('test-ui: OK');

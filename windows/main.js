@@ -154,6 +154,7 @@ app.whenReady().then(async () => {
     dataDir,
   });
   library.reloadInstalled();
+  library.refreshUninstallEntries().catch(() => {});
   const appearance = library.settings.appearance || 'system';
   nativeTheme.themeSource = appearance === 'system' ? 'system' : appearance;
   createWindow();
@@ -258,7 +259,7 @@ ipcMain.handle('library:install', async (_e, id) => {
 });
 
 ipcMain.handle('library:installAll', async () => {
-  const ids = library.rows.filter((r) => r.updateAvailable).map((r) => r.app.id);
+  const ids = library.rows.filter((r) => r.updateAvailable || r.installed?.legacy).map((r) => r.app.id);
   library.installingAll = true;
   emit();
   try {
@@ -277,7 +278,7 @@ ipcMain.handle('library:installAll', async () => {
 });
 
 ipcMain.handle('library:open', async (_e, id) => {
-  const result = library.open(id);
+  const result = await library.open(id);
   if (result?.kind === 'web') {
     await openHttps(result.url);
   }

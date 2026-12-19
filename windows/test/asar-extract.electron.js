@@ -54,6 +54,12 @@ function makeStoredZip(entries) {
   return Buffer.concat([locals, centrals, eocd]);
 }
 
+/** Known-good Chromium asar (`@electron/asar pack`) so patched fs treats it as a directory. */
+const VALID_ASAR = Buffer.from(
+  'BAAAAAgBAAAEAQAA/gAAAHsiZmlsZXMiOnsiaW5kZXguanMiOnsic2l6ZSI6MTcsIm9mZnNldCI6IjAiLCJpbnRlZ3JpdHkiOnsiYWxnb3JpdGhtIjoiU0hBMjU2IiwiaGFzaCI6IjAwOTFhMTUyZjk0MTc5MjExZmQ1Njk5YWJhZjNhN2U3OTNkN2E2OGIzYTg4ZTE4NWU1ZDBjYzkxYzUwMTFhNjQiLCJibG9ja1NpemUiOjQxOTQzMDQsImJsb2NrcyI6WyIwMDkxYTE1MmY5NDE3OTIxMWZkNTY5OWFiYWYzYTdlNzkzZDdhNjhiM2E4OGUxODVlNWQwY2M5MWM1MDExYTY0Il19fX19AABtb2R1bGUuZXhwb3J0cz0xCg==',
+  'base64',
+);
+
 (async () => {
   assert.ok(process.versions.electron, 'tento test musí běžet v Electronu');
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'asar-electron-'));
@@ -80,11 +86,43 @@ function makeStoredZip(entries) {
   assert.equal(path.basename(exe), 'SeznamAplikaci.exe');
 
   // installAsset path: extractZip then copyTree must survive app.asar
-  const { copyTree } = require('../lib/installer');
+  const { copyTree, removeTree, placeInstalledTree } = require('../lib/installer');
   const stage = path.join(dest, 'stage');
   copyTree(out, stage);
   assert.ok(raw.existsSync(path.join(stage, 'resources', 'app.asar')));
   assert.deepEqual(raw.readFileSync(path.join(stage, 'resources', 'app.asar')), payload);
+
+  // Valid asar: patched recursive rm treats it as a directory and fails rmdir.
+  const packed = path.join(dest, 'packed.asar');
+  raw.writeFileSync(packed, VALID_ASAR);
+  const live = path.join(dest, 'live-app');
+  raw.mkdirSync(path.join(live, 'resources'), { recursive: true });
+  raw.copyFileSync(packed, path.join(live, 'resources', 'app.asar'));
+  raw.writeFileSync(path.join(live, 'QR.exe'), 'exe');
+  let patchedFailed = false;
+  try {
+    fs.rmSync(live, { recursive: true, force: true });
+  } catch (err) {
+    patchedFailed = true;
+    assert.match(String(err.message), /app\.asar|not a directory|EBUSY|resource busy/i);
+  }
+  assert.ok(patchedFailed, 'patched fs.rmSync musí selhat na app.asar');
+  assert.ok(raw.existsSync(path.join(live, 'resources', 'app.asar')), 'asar po patched rm zůstane');
+
+  await removeTree(live);
+  assert.ok(!raw.existsSync(live), 'removeTree smaže strom s app.asar');
+
+  const live2 = path.join(dest, 'live-replace');
+  raw.mkdirSync(path.join(live2, 'resources'), { recursive: true });
+  raw.copyFileSync(packed, path.join(live2, 'resources', 'app.asar'));
+  raw.writeFileSync(path.join(live2, 'QR.exe'), 'old');
+  const stage2 = path.join(dest, 'stage2');
+  raw.mkdirSync(path.join(stage2, 'resources'), { recursive: true });
+  raw.copyFileSync(packed, path.join(stage2, 'resources', 'app.asar'));
+  raw.writeFileSync(path.join(stage2, 'QR.exe'), 'new');
+  await placeInstalledTree(stage2, live2, dest);
+  assert.equal(raw.readFileSync(path.join(live2, 'QR.exe'), 'utf8'), 'new');
+  assert.ok(raw.existsSync(path.join(live2, 'resources', 'app.asar')));
   console.log('asar-extract.electron: OK');
 })().catch((err) => {
   console.error(err);

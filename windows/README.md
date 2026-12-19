@@ -12,8 +12,9 @@ Sdílený katalog je `catalog/apps.json` (id musí sedět se `Sources/Catalog.sw
 - Fallback `https://github.com/<repo>/releases/latest` → redirect na tag (finální URL znovu na allowlistu)
 - **Povinný SHA256SUMS** (nebo sidecar `*.sha256`) před instalací i self-update
 - Bezpečné rozbalení ZIP (zip-slip / symlink zakázány)
-- Instalace katalogových app do `%ProgramFiles%\SeznamAplikaci\<id>\` (při zápisu UAC)
-- Staré instalace z `%LOCALAPPDATA%\Programs\SeznamAplikaci\` launcher pořád spustí; update je přesune do Program Files
+- Katalogové app do `%ProgramFiles%\SeznamAplikaci\<id>\` a zápis do Windows Nastavení → Aplikace včetně velikosti
+- Instalátor launcheru jednou povolí zápis jen aktuálnímu uživateli do `SeznamAplikaci`; další katalogové instalace už UAC u každé app nechtějí
+- Staré kopie v `%LOCALAPPDATA%\Programs\SeznamAplikaci\` launcher pořád spustí; tlačítko PŘESUNOUT (i bez nové verze) je přesune do Program Files
 - Nastavení v `%APPDATA%\SeznamAplikaci\`
 - Self-update launcheru ze stejného repa (`shaman12345677/Launcher`)
 - Cursor z oficiálního API (allowlist CDN; Cursor nepublikuje SHA256SUMS)
@@ -29,7 +30,7 @@ Windows exe **nejsou Authenticode podepsané** — uživatel zatím nemá kódov
 Postup: **Další informace** → **Přesto spustit**. Hash z `SHA256SUMS` na GitHub Release ověřte před spuštěním:
 
 ```powershell
-Get-FileHash .\SeznamAplikaci-1.0.12-win-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\SeznamAplikaci-1.0.19-win-x64-setup.exe -Algorithm SHA256
 ```
 
 Až bude certifikát, doplní se `CSC_LINK` / `CSC_KEY_PASSWORD` do Actions secrets a `forceCodeSigning` se zapne. Do té doby workflow nastavuje `CSC_IDENTITY_AUTO_DISCOVERY=false`.
@@ -50,8 +51,8 @@ Tag spustí `.github/workflows/release-windows.yml` na **windows-latest** (Mac h
 ```bash
 git checkout cursor/security-hardening-b410   # po mergi main
 # sjednoť verzi v windows/package.json a Info.plist
-git tag v1.0.12
-git push origin v1.0.12
+git tag v1.0.19
+git push origin v1.0.19
 ```
 
 Nebo ručně: Actions → **Release Windows** → `workflow_dispatch` s tagem existujícího releasu (přihraje setup/portable a **sloučí** `SHA256SUMS` s Mac assety, nepřepíše je).

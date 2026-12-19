@@ -35,6 +35,8 @@ const {
   hashForAsset,
   isAllowedDownloadURL,
   isAllowedWebOpenURL,
+  isWindowsInstallerBinary,
+  isInstallerPackage,
 } = require('../lib/security');
 const { loadCatalog, isWebApp } = require('../lib/catalog');
 const { Library, releaseStatusText, makeRow, compareNames, unavailableHere } = require('../lib/library');
@@ -42,7 +44,14 @@ const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
 const { scanInstalled, writeInstallRecord, appDir } = require('../lib/installer');
-const { needsElevation, isUnderProgramFiles } = require('../lib/elevate');
+const {
+  needsElevation,
+  isUnderProgramFiles,
+  uninstallKeyPath,
+  canWriteDir,
+  estimatedSizeKb,
+  arpScript,
+} = require('../lib/elevate');
 
 function expectThrow(fn, re) {
   let threw = false;
@@ -288,8 +297,31 @@ async function main() {
   assertPathInside(path.join(inst, 'cz.samek.znaky'), inst);
   expectThrow(() => assertPathInside('/etc/passwd', inst), /opouští/);
   assert.equal(isUnderProgramFiles(path.join('C:\\Program Files', 'SeznamAplikaci', 'x')), true);
+  assert.equal(
+    uninstallKeyPath('cz.samekt.seznam', true),
+    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SeznamAplikaci.cz.samekt.seznam',
+  );
+  const sizeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-size-'));
+  fs.mkdirSync(path.join(sizeRoot, 'resources'));
+  fs.writeFileSync(path.join(sizeRoot, 'app.exe'), Buffer.alloc(2048));
+  fs.writeFileSync(path.join(sizeRoot, 'resources', 'app.asar'), Buffer.alloc(1024));
+  assert.equal(estimatedSizeKb(sizeRoot), 3);
+  const arp = arpScript({
+    appId: 'cz.samekt.seznam',
+    name: 'Seznam',
+    version: '1.0.5',
+    installDir: sizeRoot,
+    exePath: path.join(sizeRoot, 'app.exe'),
+    machine: false,
+    estimatedSizeKb: 3,
+  });
+  assert.ok(arp.includes('EstimatedSize'), 'Uninstall klíč musí mít EstimatedSize');
+  assert.ok(arp.includes('-Value 3 -PropertyType DWord'), 'EstimatedSize je v kilobajtech');
   assert.equal(isUnderProgramFiles(path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci')), false);
   assert.equal(needsElevation(path.join('/tmp/home', 'apps')), false);
+  const writable = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-writable-'));
+  assert.equal(canWriteDir(writable), true);
+  assert.equal(needsElevation(writable), false);
 
   const primaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-pf-'));
   const legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-legacy-'));
@@ -314,7 +346,7 @@ async function main() {
   assert.equal(scanned[sampleId].installRoot, legacyRoot);
   assert.equal(
     releaseStatusText(makeRow({ id: sampleId, name: 'Znaky', platforms: ['windows'] }, scanned[sampleId], { kind: 'none' })),
-    'NAINSTALOVÁNO (APPDATA — PŘI UPDATE DO PROGRAM FILES)',
+    'NAINSTALOVÁNO (APPDATA)',
   );
   const primaryDir = appDir(sampleId, primaryRoot);
   fs.mkdirSync(primaryDir, { recursive: true });
@@ -336,6 +368,13 @@ async function main() {
   assert.equal(preferPrimary[sampleId].version, '1.0.6');
 
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-zip-'));
+  const nsisFake = path.join(dest, 'Znaky-1.0.6-windows-x64-portable.exe');
+  fs.writeFileSync(nsisFake, Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200), Buffer.from('NullsoftInst')]));
+  assert.ok(isWindowsInstallerBinary(nsisFake), 'NSIS portable.exe musí být instalátor');
+  assert.ok(isInstallerPackage(nsisFake));
+  const appFake = path.join(dest, 'Znaky.exe');
+  fs.writeFileSync(appFake, Buffer.concat([Buffer.from('MZ'), Buffer.alloc(200), Buffer.from('not-an-installer')]));
+  assert.ok(!isWindowsInstallerBinary(appFake));
   assertSafeZipEntry('Seznam Aplikací/Seznam Aplikací.exe', dest);
   expectThrow(() => assertSafeZipEntry('../evil.exe', dest), /\.\./);
   expectThrow(() => assertSafeZipEntry('/tmp/evil', dest), /Absolutní/);
@@ -400,6 +439,22 @@ async function main() {
   assert.equal(qrRow.canInstall, true);
   assert.equal(qrRow.unavailableHere, false);
   assert.equal(qrRow.remoteVersion, '1.0.9');
+  const qrLegacy = makeRow(
+    qr,
+    { version: '1.0.9', url: 'C:\\Users\\x\\AppData\\Local\\Programs\\SeznamAplikaci\\com.qrtext.github\\QR Text Generator.exe', legacy: true },
+    {
+      kind: 'release',
+      release: {
+        tag: 'v1.0.9',
+        assetURL:
+          'https://github.com/shaman12345677/qr-text-public/releases/download/v1.0.9/QR-Text-Generator-1.0.9-win-x64.zip',
+        sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      },
+    },
+  );
+  assert.equal(qrLegacy.canInstall, true);
+  assert.equal(qrLegacy.updateAvailable, false);
+  assert.equal(releaseStatusText(qrLegacy), 'PŘESUNOUT DO PROGRAM FILES');
   const mail = catalog.find((a) => a.id === 'cz.samekt.mail-barvy-radku');
   assert.ok(unavailableHere(mail, null, { kind: 'none' }));
   assert.equal(releaseStatusText(makeRow(mail, null, { kind: 'none' })), 'JEN MACOS');
@@ -446,6 +501,15 @@ async function main() {
   assert.match(merged, /SeznamAplikaci-1\.0\.5-win-x64-portable\.zip/);
   assert.ok(!merged.toLowerCase().includes('sha256sums\n'));
 
+  const { writePowerShellFile } = require('../lib/elevate');
+  const bomPath = path.join(dest, 'bom-check.ps1');
+  writePowerShellFile(bomPath, "Write-Output 'Tomáš'\n");
+  const bomBytes = fs.readFileSync(bomPath);
+  assert.equal(bomBytes[0], 0xef);
+  assert.equal(bomBytes[1], 0xbb);
+  assert.equal(bomBytes[2], 0xbf);
+  assert.ok(bomBytes.toString('utf8').includes('Tomáš'));
+
   const { writeReplacerScript } = require('../lib/updater');
   const replacerPath = writeReplacerScript(dest, dest, 'SeznamAplikaci.exe');
   const replacer = fs.readFileSync(replacerPath, 'utf8');
@@ -454,6 +518,14 @@ async function main() {
   assert.ok(!/\bfind\b/i.test(replacer), 'žádné cmd find (viditelný Terminal hang)');
   assert.ok(!/tasklist/i.test(replacer), 'žádné tasklist|find');
   fs.unlinkSync(replacerPath);
+
+  const { removeTree } = require('../lib/installer');
+  const asarTree = path.join(dest, 'asar-tree');
+  fs.mkdirSync(path.join(asarTree, 'resources'), { recursive: true });
+  fs.writeFileSync(path.join(asarTree, 'resources', 'app.asar'), 'asar-bytes');
+  fs.writeFileSync(path.join(asarTree, 'app.exe'), 'exe');
+  await removeTree(asarTree);
+  assert.ok(!fs.existsSync(asarTree), 'removeTree smaže strom s app.asar');
 
   fs.rmSync(dest, { recursive: true, force: true });
   console.log('test-security: OK');
