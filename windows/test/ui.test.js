@@ -65,4 +65,11 @@ for (let i = 0; i < icoCount; i += 1) {
 }
 assert.ok(fs.statSync(path.join(__dirname, '..', '..', 'Resources', 'AppIcon.icns')).size > 10_000);
 
+const installerJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'installer.js'), 'utf8');
+const libraryJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'library.js'), 'utf8');
+assert.ok(installerJs.includes('async function removeTree'), 'mazání instalace přes original-fs');
+assert.ok(!installerJs.includes('fs.rmSync(destDir'), 'placeInstalledTree nesmí mazat dest patched fs');
+assert.ok(libraryJs.includes('return { restart: true }'), 'setup self-update ukončí launcher');
+assert.ok(mainJs.includes('if (result.restart)'), 'main po self-update volá quit');
+
 console.log('test-ui: OK');

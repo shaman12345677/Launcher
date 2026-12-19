@@ -114,7 +114,98 @@ function scanInstalled(
   return found;
 }
 
-function removeLegacyApp(id, legacyRoot = legacyInstallRootDir()) {
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableFsError(err) {
+  const code = err && err.code;
+  return (
+    code === 'EBUSY' ||
+    code === 'EPERM' ||
+    code === 'EACCES' ||
+    code === 'ENOTEMPTY' ||
+    code === 'EMFILE'
+  );
+}
+
+/**
+ * Delete an install tree with original-fs. Electron's patched fs treats
+ * `*.asar` as a directory, so recursive `fs.rmSync` rmdirs the archive file
+ * (Linux: ENOTDIR; Windows: EBUSY) and can leave a half-deleted app.
+ */
+async function removeTree(dir, { retries = 10 } = {}) {
+  const { rawFs } = require('./unzip');
+  const rfs = rawFs();
+  if (!dir) return;
+  let lastErr = null;
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    try {
+      if (!rfs.existsSync(dir)) return;
+      rfs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      if (!rfs.existsSync(dir)) return;
+    } catch (err) {
+      lastErr = err;
+      if (err.code === 'ENOENT') return;
+      if (!isRetryableFsError(err)) throw err;
+    }
+    await delay(120 * (attempt + 1));
+  }
+  if (!rfs.existsSync(dir)) return;
+  const detail = lastErr ? lastErr.message : dir;
+  const err = new Error(
+    `Složka je zamčená (soubor používá jiný proces): ${detail}. Zavři aplikaci a zkus to znovu.`,
+  );
+  err.code = (lastErr && lastErr.code) || 'EBUSY';
+  throw err;
+}
+
+/**
+ * Stop processes whose executable lives under `dir` so an update can replace files.
+ * Same-user catalog apps only; failures are ignored (caller retries the delete).
+ */
+async function stopProcessesUnder(dir) {
+  if (process.platform !== 'win32' || !dir) return;
+  const { psQuote } = require('./elevate');
+  const resolved = path.resolve(dir);
+  const script = [
+    `$root = ${psQuote(resolved)}`,
+    `$prefix = $root.TrimEnd('\\') + '\\'`,
+    'Get-CimInstance Win32_Process | ForEach-Object {',
+    '  $p = $_.ExecutablePath',
+    '  if (-not $p) { return }',
+    '  if ($p.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or $p.Equals($root, [StringComparison]::OrdinalIgnoreCase)) {',
+    '    try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {}',
+    '  }',
+    '}',
+  ].join('\n');
+  await new Promise((resolve) => {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script],
+      { windowsHide: true, env: cleanProcessEnv() },
+    );
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+      resolve();
+    }, 20000);
+    child.on('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+  await delay(400);
+}
+
+async function removeLegacyApp(id, legacyRoot = legacyInstallRootDir()) {
   if (!legacyRoot || !id) return;
   let dir;
   try {
@@ -122,23 +213,62 @@ function removeLegacyApp(id, legacyRoot = legacyInstallRootDir()) {
   } catch {
     return;
   }
-  if (fs.existsSync(dir)) {
-    fs.rmSync(dir, { recursive: true, force: true });
+  const { rawFs } = require('./unzip');
+  if (rawFs().existsSync(dir)) {
+    await stopProcessesUnder(dir);
+    await removeTree(dir);
   }
 }
 
 async function placeInstalledTree(stageDir, destDir, root) {
   assertPathInside(destDir, root);
+  const { rawFs } = require('./unzip');
+  const rfs = rawFs();
   if (needsElevation(root)) {
+    await stopProcessesUnder(destDir);
     await elevateReplaceDirectory(stageDir, destDir);
     return { elevated: true, root };
   }
   ensureInstallRoot(root);
-  if (fs.existsSync(destDir)) {
-    fs.rmSync(destDir, { recursive: true, force: true });
+  await stopProcessesUnder(destDir);
+  const backup = `${destDir}.__replacing`;
+  if (rfs.existsSync(backup)) {
+    await removeTree(backup);
   }
-  fs.mkdirSync(destDir, { recursive: true });
-  copyTree(stageDir, destDir);
+  let moved = false;
+  if (rfs.existsSync(destDir)) {
+    try {
+      rfs.renameSync(destDir, backup);
+      moved = true;
+    } catch {
+      await removeTree(destDir);
+    }
+  }
+  try {
+    rfs.mkdirSync(destDir, { recursive: true });
+    copyTree(stageDir, destDir);
+  } catch (err) {
+    try {
+      await removeTree(destDir);
+    } catch {
+      /* ignore */
+    }
+    if (moved && rfs.existsSync(backup) && !rfs.existsSync(destDir)) {
+      try {
+        rfs.renameSync(backup, destDir);
+      } catch {
+        /* ignore */
+      }
+    }
+    throw err;
+  }
+  if (moved) {
+    try {
+      await removeTree(backup);
+    } catch {
+      /* leftover backup is cleaned on the next update */
+    }
+  }
   return { elevated: false, root };
 }
 
@@ -223,7 +353,7 @@ async function installAsset({
     try {
       await placeInstalledTree(stage, dest, installRoot);
       if (installRoot !== legacyRoot) {
-        removeLegacyApp(id, legacyRoot);
+        await removeLegacyApp(id, legacyRoot);
       }
     } catch (err) {
       const canFallback =
@@ -250,14 +380,9 @@ async function installAsset({
     };
   } finally {
     try {
-      const { rawFs } = require('./unzip');
-      rawFs().rmSync(work, { recursive: true, force: true });
+      await removeTree(work);
     } catch {
-      try {
-        fs.rmSync(work, { recursive: true, force: true });
-      } catch {
-        /* ignore */
-      }
+      /* ignore */
     }
   }
 }
@@ -380,7 +505,6 @@ function spawnDetached(exePath) {
         `Start-Process -FilePath ${psQuote(target)}`,
       ],
       {
-        detached: true,
         stdio: 'ignore',
         windowsHide: true,
         env: cleanProcessEnv(),
@@ -389,9 +513,11 @@ function spawnDetached(exePath) {
     child.on('error', (err) => {
       reject(new Error(`Nelze spustit instalátor (${path.basename(target)}): ${err.message}`));
     });
-    child.on('spawn', () => {
-      child.unref();
-      resolve();
+    child.on('exit', (code) => {
+      if (code === 0) resolve();
+      else {
+        reject(new Error(`Spuštění instalátoru selhalo (kód ${code}).`));
+      }
     });
   });
 }
@@ -407,11 +533,12 @@ async function trashDir(dir, root = installRootDir()) {
     throw new Error('Nelze smazat kořen instalační složky.');
   }
   if (!fs.existsSync(dir)) return;
+  await stopProcessesUnder(dir);
   if (needsElevation(root)) {
     await elevateRemoveDirectory(dir);
     return;
   }
-  fs.rmSync(dir, { recursive: true, force: true });
+  await removeTree(dir);
 }
 
 const LAUNCHER_ID = APP_ID;
@@ -426,6 +553,9 @@ module.exports = {
   removeLegacyApp,
   installAsset,
   copyTree,
+  removeTree,
+  placeInstalledTree,
+  stopProcessesUnder,
   openInstalled,
   launchSetup,
   trashDir,

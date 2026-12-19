@@ -455,6 +455,14 @@ async function main() {
   assert.ok(!/tasklist/i.test(replacer), 'žádné tasklist|find');
   fs.unlinkSync(replacerPath);
 
+  const { removeTree } = require('../lib/installer');
+  const asarTree = path.join(dest, 'asar-tree');
+  fs.mkdirSync(path.join(asarTree, 'resources'), { recursive: true });
+  fs.writeFileSync(path.join(asarTree, 'resources', 'app.asar'), 'asar-bytes');
+  fs.writeFileSync(path.join(asarTree, 'app.exe'), 'exe');
+  await removeTree(asarTree);
+  assert.ok(!fs.existsSync(asarTree), 'removeTree smaže strom s app.asar');
+
   fs.rmSync(dest, { recursive: true, force: true });
   console.log('test-security: OK');
 }

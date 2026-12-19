@@ -396,7 +396,8 @@ class Library {
         await spawnDetached(prepared.packagePath);
         this.launcherProgress = 'SPOUŠTÍM INSTALÁTOR…';
         if (onProgress) onProgress(this.launcherProgress);
-        return { restart: false };
+        // NSIS nemůže přepsat běžící launcher — po startu setupu se ukonči.
+        return { restart: true };
       }
       launchReplacer(prepared.payload, execPath);
       return { restart: true };

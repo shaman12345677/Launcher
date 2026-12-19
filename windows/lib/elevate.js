@@ -159,10 +159,10 @@ if (-not (Test-Path -LiteralPath $parent)) {
   New-Item -ItemType Directory -Force -Path $parent | Out-Null
 }
 if (Test-Path -LiteralPath $dest) {
-  Remove-Item -LiteralPath $dest -Recurse -Force
+  Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction Stop
 }
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Copy-Item -Path (Join-Path $src '*') -Destination $dest -Recurse -Force
+Copy-Item -Path (Join-Path $src '*') -Destination $dest -Recurse -Force -ErrorAction Stop
 `);
 }
 
