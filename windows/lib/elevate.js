@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { cleanProcessEnv } = require('./security');
+const { rawFs } = require('./unzip');
 
 function psQuote(value) {
   return `'${String(value).replace(/'/g, "''")}'`;
@@ -214,10 +215,43 @@ function uninstallKeyPath(appId, machine) {
   return `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SeznamAplikaci.${appId}`;
 }
 
-function arpScript({ appId, name, version, installDir, exePath, machine }) {
+function directorySizeBytes(dir) {
+  const rfs = rawFs();
+  if (!dir) return 0;
+  let total = 0;
+  const walk = (current) => {
+    let entries;
+    try {
+      entries = rfs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(current, entry.name);
+      try {
+        if (entry.isDirectory()) walk(child);
+        else if (entry.isFile()) total += rfs.statSync(child).size;
+      } catch {
+        /* přeskoč zamčený nebo zmizelý soubor */
+      }
+    }
+  };
+  walk(dir);
+  return total;
+}
+
+/** Windows Nastavení → Aplikace čte EstimatedSize jako DWORD v kilobajtech. */
+function estimatedSizeKb(dir) {
+  const bytes = directorySizeBytes(dir);
+  if (bytes <= 0) return 0;
+  return Math.max(1, Math.round(bytes / 1024));
+}
+
+function arpScript({ appId, name, version, installDir, exePath, machine, estimatedSizeKb: sizeKb }) {
   const key = uninstallKeyPath(appId, machine);
   const icon = `${exePath},0`;
   const uninstall = `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath '${String(installDir).replace(/'/g, "''")}' -Recurse -Force; Remove-Item -LiteralPath '${key.replace(/'/g, "''")}' -Recurse -Force"`;
+  const size = Number.isFinite(sizeKb) ? Math.max(0, Math.round(sizeKb)) : estimatedSizeKb(installDir);
   return `
 $arp = ${psQuote(key)}
 New-Item -Path $arp -Force | Out-Null
@@ -227,6 +261,7 @@ New-ItemProperty -Path $arp -Name Publisher -Value 'Samek Tomáš' -PropertyType
 New-ItemProperty -Path $arp -Name InstallLocation -Value ${psQuote(installDir)} -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $arp -Name DisplayIcon -Value ${psQuote(icon)} -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $arp -Name UninstallString -Value ${psQuote(uninstall)} -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $arp -Name EstimatedSize -Value ${size} -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $arp -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
 New-ItemProperty -Path $arp -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
 `;
@@ -239,7 +274,16 @@ async function elevateReplaceDirectory(sourceDir, destDir, arp = null) {
     throw new Error('Zdroj pro instalaci neexistuje.');
   }
   const parent = path.dirname(dest);
-  const arpBlock = arp ? arpScript({ ...arp, machine: true, installDir: dest }) : '';
+  const arpBlock = arp
+    ? arpScript({
+        ...arp,
+        machine: true,
+        installDir: dest,
+        estimatedSizeKb: Number.isFinite(arp.estimatedSizeKb)
+          ? arp.estimatedSizeKb
+          : estimatedSizeKb(src),
+      })
+    : '';
   await runElevatedPowerShell(`
 $src = ${psQuote(src)}
 $dest = ${psQuote(dest)}
@@ -271,7 +315,16 @@ ${key ? `Remove-Item -LiteralPath ${psQuote(key)} -Recurse -Force -ErrorAction S
 async function registerUserUninstall(arp) {
   if (process.platform !== 'win32' || !arp?.appId) return;
   const script = path.join(elevateWorkDir(), `arp-${Date.now()}.ps1`);
-  writePowerShellFile(script, `$ErrorActionPreference = 'Stop'\n${arpScript({ ...arp, machine: false })}`);
+  writePowerShellFile(
+    script,
+    `$ErrorActionPreference = 'Stop'\n${arpScript({
+      ...arp,
+      machine: false,
+      estimatedSizeKb: Number.isFinite(arp.estimatedSizeKb)
+        ? arp.estimatedSizeKb
+        : estimatedSizeKb(arp.installDir),
+    })}`,
+  );
   await new Promise((resolve, reject) => {
     const child = spawn(
       'powershell.exe',
@@ -321,4 +374,7 @@ module.exports = {
   registerUserUninstall,
   unregisterUserUninstall,
   uninstallKeyPath,
+  directorySizeBytes,
+  estimatedSizeKb,
+  arpScript,
 };

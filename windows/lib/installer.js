@@ -28,6 +28,7 @@ const {
   ensureUserWritableInstallRoot,
   registerUserUninstall,
   unregisterUserUninstall,
+  estimatedSizeKb,
 } = require('./elevate');
 
 function appDir(id, root = installRootDir()) {
@@ -444,6 +445,7 @@ async function installAsset({
       version,
       installDir: dest,
       exePath: launchPath && fs.existsSync(launchPath) ? launchPath : path.join(dest, exeRel),
+      estimatedSizeKb: estimatedSizeKb(dest),
     };
     try {
       if (needsElevation(installRoot)) {
@@ -875,6 +877,28 @@ function launchSetup(exePath, roots = allowedRoots()) {
   return spawnDetached(exePath);
 }
 
+/** Doplní EstimatedSize u už nainstalovaných katalogových app (starší zápisy ho neměly). */
+async function refreshUninstallEntries(found) {
+  if (process.platform !== 'win32' || !found) return;
+  for (const rec of Object.values(found)) {
+    if (!rec?.bundleID || !rec.installRoot) continue;
+    const dest = appDir(rec.bundleID, rec.installRoot);
+    if (!fs.existsSync(dest)) continue;
+    try {
+      await registerUserUninstall({
+        appId: rec.bundleID,
+        name: rec.name,
+        version: rec.version,
+        installDir: dest,
+        exePath: rec.url && fs.existsSync(rec.url) ? rec.url : dest,
+        estimatedSizeKb: estimatedSizeKb(dest),
+      });
+    } catch {
+      /* seznam aplikací ve Windows je doplněk */
+    }
+  }
+}
+
 async function trashDir(dir, root = installRootDir()) {
   assertPathInside(dir, root);
   if (dir === root || path.resolve(dir) === path.resolve(root)) {
@@ -900,6 +924,7 @@ module.exports = {
   readInstallRecord,
   writeInstallRecord,
   scanInstalled,
+  refreshUninstallEntries,
   removeLegacyApp,
   installAsset,
   copyTree,

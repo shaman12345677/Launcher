@@ -83,6 +83,8 @@ assert.ok(libraryJs.includes('installed.legacy'), 'AppData kopie lze přesunout 
 assert.ok(mainJs.includes('r.installed?.legacy'), 'aktualizovat vše přesune i AppData kopie');
 const elevateJs = fs.readFileSync(path.join(__dirname, '..', 'lib', 'elevate.js'), 'utf8');
 assert.ok(elevateJs.includes("Publisher -Value 'Samek Tomáš'"), 'katalogové appky mají stejného vydavatele');
+assert.ok(elevateJs.includes('EstimatedSize'), 'katalogové appky zapisují velikost do Nastavení → Aplikace');
+assert.ok(mainJs.includes('refreshUninstallEntries'), 'start launcheru doplní EstimatedSize u starších instalací');
 assert.ok(elevateJs.includes('\\uFEFF') || elevateJs.includes('\uFEFF'), 'PowerShell skripty s UTF-8 BOM');
 assert.ok(elevateJs.includes('ensureUserWritableInstallRoot'), 'Program Files bez UAC u každé app');
 assert.ok(installerJs.includes('ensureUserWritableInstallRoot'), 'instalace nejdřív připraví zapisovatelnou složku');

@@ -154,6 +154,7 @@ app.whenReady().then(async () => {
     dataDir,
   });
   library.reloadInstalled();
+  library.refreshUninstallEntries().catch(() => {});
   const appearance = library.settings.appearance || 'system';
   nativeTheme.themeSource = appearance === 'system' ? 'system' : appearance;
   createWindow();

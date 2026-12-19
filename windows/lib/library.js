@@ -18,6 +18,7 @@ const {
 const { lookupRelease } = require('./github');
 const {
   scanInstalled,
+  refreshUninstallEntries,
   installAsset,
   openInstalled,
   launchSetup,
@@ -133,6 +134,11 @@ class Library {
 
   persist(partial) {
     this.settings = saveSettings(partial, this.dataDir);
+  }
+
+  async refreshUninstallEntries() {
+    const found = scanInstalled(this.catalog, this.installRoot, this.legacyInstallRoot);
+    await refreshUninstallEntries(found);
   }
 
   reloadInstalled() {

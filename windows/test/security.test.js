@@ -44,7 +44,14 @@ const { extractZip, listZipEntries } = require('../lib/unzip');
 const { offerFromHashes } = require('../lib/github');
 const { mergeSums } = require('../scripts/sha256sums');
 const { scanInstalled, writeInstallRecord, appDir } = require('../lib/installer');
-const { needsElevation, isUnderProgramFiles, uninstallKeyPath, canWriteDir } = require('../lib/elevate');
+const {
+  needsElevation,
+  isUnderProgramFiles,
+  uninstallKeyPath,
+  canWriteDir,
+  estimatedSizeKb,
+  arpScript,
+} = require('../lib/elevate');
 
 function expectThrow(fn, re) {
   let threw = false;
@@ -294,6 +301,22 @@ async function main() {
     uninstallKeyPath('cz.samekt.seznam', true),
     'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SeznamAplikaci.cz.samekt.seznam',
   );
+  const sizeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-size-'));
+  fs.mkdirSync(path.join(sizeRoot, 'resources'));
+  fs.writeFileSync(path.join(sizeRoot, 'app.exe'), Buffer.alloc(2048));
+  fs.writeFileSync(path.join(sizeRoot, 'resources', 'app.asar'), Buffer.alloc(1024));
+  assert.equal(estimatedSizeKb(sizeRoot), 3);
+  const arp = arpScript({
+    appId: 'cz.samekt.seznam',
+    name: 'Seznam',
+    version: '1.0.5',
+    installDir: sizeRoot,
+    exePath: path.join(sizeRoot, 'app.exe'),
+    machine: false,
+    estimatedSizeKb: 3,
+  });
+  assert.ok(arp.includes('EstimatedSize'), 'Uninstall klíč musí mít EstimatedSize');
+  assert.ok(arp.includes('-Value 3 -PropertyType DWord'), 'EstimatedSize je v kilobajtech');
   assert.equal(isUnderProgramFiles(path.join('/tmp/AppData/Local', 'Programs', 'SeznamAplikaci')), false);
   assert.equal(needsElevation(path.join('/tmp/home', 'apps')), false);
   const writable = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-writable-'));
