@@ -159,6 +159,18 @@ struct CatalogApp: Identifiable, Sendable {
             story: "Sedí v řádku nabídek a obarví vybranou zprávu v Mailu podle barvy vlajky. Když vlajku sundáš, barvu smaže.\n\nVybranou zprávu kontroluje každé 2 sekundy, celou příchozí poštu jednou za minutu. Mail kvůli tomu nespouští. Sama se spustí, když Mail otevřeš, a skončí, když ho zavřeš.\n\nV nabídce vlajky jde ikonu v horní liště schovat, hlídání pozastavit a aplikaci ukončit. Novou verzi si bere z veřejného vydání na GitHubu.",
             shots: []
         ),
+        CatalogApp(
+            id: "cz.samekt.newfilemenu",
+            name: "Nový soubor ve Finderu",
+            repo: "shaman12345677/Finder-novy-soubor",
+            storeURL: nil,
+            appStore: false,
+            platforms: ["macos"],
+            subtitle: "Prázdný textový soubor ve Finderu",
+            summary: "Ve Finderu vytvoří prázdný soubor Nový soubor.txt.",
+            story: "Ve Finderu klikni pravým tlačítkem na složku a zvol Nový soubor. Stejnou akci spustí zkratka Control-Option-Command-N. Vytvoří se prázdný textový soubor a když název existuje, přidá se číslo.\n\nPo instalaci aplikaci jednou spusť a zapni rozšíření Finderu. Na Ploše, v Dokumentech a v iCloud Drive použij zkratku, Služby, nebo tlačítko Nový soubor na panelu Finderu.\n\nNovou verzi bere z veřejného vydání na GitHubu. Při odinstalaci launcher ukončí aplikaci i rozšíření, smaže zkratku a aplikaci přesune do Koše.",
+            shots: []
+        ),
     ]
 }
 

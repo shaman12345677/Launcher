@@ -360,6 +360,38 @@ final class Library {
         "launcher.trash.\(id)"
     }
 
+    /// Ukončí aplikaci i její rozšíření. Když balíček obsahuje `launcher-uninstall.sh`, spustí ho ještě před Košem.
+    private static func stopForRemoval(bundleID: String, appURL: URL) async {
+        let helper = appURL.appendingPathComponent("Contents/Resources/launcher-uninstall.sh")
+        if FileManager.default.isExecutableFile(atPath: helper.path) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = [helper.path, appURL.path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            do {
+                try process.run()
+                process.waitUntilExit()
+            } catch {
+                // I bez skriptu se aplikace ukončí a přesune do Koše.
+            }
+        }
+
+        let matches = NSWorkspace.shared.runningApplications.filter { app in
+            guard let id = app.bundleIdentifier else { return false }
+            return id == bundleID || id.hasPrefix(bundleID + ".")
+        }
+        for running in matches {
+            _ = running.terminate()
+        }
+        if !matches.isEmpty {
+            try? await Task.sleep(for: .milliseconds(500))
+            for running in matches where !running.isTerminated {
+                running.forceTerminate()
+            }
+        }
+    }
+
     func checkUpdates() async {
         checking = true
         defer { checking = false }
@@ -427,11 +459,9 @@ final class Library {
         else { return }
         AppIcons.store(from: url, id: row.app.id)
         rows[index].busy = true
+        rows[index].message = "Ukončuji aplikaci…"
+        await Self.stopForRemoval(bundleID: row.app.id, appURL: url)
         rows[index].message = "Přesouvám do Koše…"
-        if let running = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == row.app.id }) {
-            running.terminate()
-            try? await Task.sleep(for: .milliseconds(500))
-        }
         do {
             var trashed: NSURL?
             try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
@@ -936,7 +966,7 @@ enum Installer {
     private static func terminateRunning(bundleID: String, destination: URL) async {
         let destinationPath = destination.resolvingSymlinksInPath().path
         let matches = NSWorkspace.shared.runningApplications.filter { app in
-            if app.bundleIdentifier == bundleID { return true }
+            if let id = app.bundleIdentifier, id == bundleID || id.hasPrefix(bundleID + ".") { return true }
             return app.bundleURL?.resolvingSymlinksInPath().path == destinationPath
         }
         for running in matches {
