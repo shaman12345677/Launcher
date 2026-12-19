@@ -1,8 +1,8 @@
 {
   "name": "seznam-aplikaci",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "description": "Seznam Aplikací — launcher a seznam vlastních Windows aplikací",
-  "author": "Tomáš Samek",
+  "author": "Samek Tomáš",
   "license": "UNLICENSED",
   "homepage": "https://github.com/shaman12345677/Launcher",
   "repository": {
